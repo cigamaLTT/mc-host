@@ -1,0 +1,4 @@
+data/
+maintenance/
+__pycache__/
+*.pyc

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MC Host</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235fb35f'/%3E%3Crect x='3' y='3' width='4' height='4' fill='%23173317'/%3E%3Crect x='9' y='3' width='4' height='4' fill='%23173317'/%3E%3Crect x='6' y='7' width='4' height='6' fill='%23173317'/%3E%3C/svg%3E">
+</head>
+<body>
+<div id="login" class="hidden">
+  <form class="login" id="loginForm">
+    <h1>MC <span>Host</span></h1>
+    <p class="muted" style="margin:0 0 16px">Nhập mật khẩu để quản lý server.</p>
+    <input class="in" type="password" id="loginPw" placeholder="Mật khẩu" autocomplete="current-password" autofocus>
+    <button class="btn primary" style="width:100%;justify-content:center;margin-top:12px">Đăng nhập</button>
+    <div class="msg err hidden" id="loginErr"></div>
+  </form>
+</div>
+
+<div class="app hidden" id="app">
+  <header>
+    <h1>MC <span>Host</span></h1>
+    <div class="hostbar" id="hostbar"></div>
+    <div class="grow"></div>
+    <button class="btn" id="cleanBtn" title="Dọn file thừa">🧹 Dọn dẹp</button>
+    <button class="btn" id="settingsBtn" title="Cài đặt app">⚙ Cài đặt</button>
+    <button class="btn hidden" id="logoutBtn">Đăng xuất</button>
+  </header>
+  <aside>
+    <div class="side-head"><button class="btn primary grow" id="createBtn" style="justify-content:center">+ Tạo server</button></div>
+    <div class="sidesearch"><button class="item" id="homeBtn" style="margin:0 0 4px"><div class="n">▦ Tất cả server</div></button>
+      <div class="search"><input class="in" id="sideQ" placeholder="Lọc server…"></div></div>
+    <div class="list" id="list"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
+<div class="modal" id="modal2"><div class="box small" id="modal2Box"></div></div>
+<div class="toast" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
