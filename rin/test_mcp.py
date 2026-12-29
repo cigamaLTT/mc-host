@@ -127,6 +127,28 @@ class Tests(unittest.TestCase):
         self.bot.say({"text": "gì"})
         self.assertTrue(self.write("<An> còn ai nữa")[0]["to_you"])
 
+    def test_next_steps_hides_secrets_and_far_goals(self):
+        d = self.bot.a.server
+        folder = os.path.join(d, "world", "datapacks", "p", "data", "x", "advancements")
+        os.makedirs(folder)
+        os.makedirs(os.path.join(d, "world", "advancements"))
+        for key, parent, hidden in (("a", None, False), ("b", "x:a", False), ("c", "x:b", False),
+                                    ("secret", "x:a", True)):
+            with open(os.path.join(folder, key + ".json"), "w") as f:
+                json.dump({"parent": parent, "display": {"title": {"text": key}, "hidden": hidden}}, f)
+        uid = "00000000-0000-0000-0000-000000000001"
+        with open(os.path.join(d, "usercache.json"), "w") as f:
+            json.dump([{"name": "An", "uuid": uid}], f)
+        with open(os.path.join(d, "world", "advancements", uid + ".json"), "w") as f:
+            json.dump({"x:a": {"done": True}, "DataVersion": 1}, f)
+        out = self.bot.next_steps({"player": "An"})
+        self.assertEqual([c["title"] for c in out["within_reach"]], ["b"])
+
+    def test_find_cannot_break_out_of_the_selector(self):
+        self.bot.find({"player": "An", "name": 'x"] run op An'})
+        self.assertIn('name="x run op An",limit=1]', self.sent[-1])
+        self.assertTrue(self.sent[-1].startswith("data get entity @e["))
+
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):
             with self.assertRaises(ValueError):

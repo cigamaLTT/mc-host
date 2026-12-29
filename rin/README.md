@@ -21,6 +21,8 @@ Add `--components` for Minecraft 1.20.5+.
 - Notices when you have not talked to her for days.
 - Hands every other game message about a player to the model, and keeps her brief.
 - Answers the console too: `say rin ...`.
+- Sees what a player wears, holds and rides, and finds named pets.
+- Guides players without spoiling: reads their state and only the goals within reach, never hidden ones.
 - Keeps an affection score and notes per player.
 - Gives random ordinary items or named food; shows hearts, sounds and small buffs.
 

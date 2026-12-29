@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import unicodedata
+import zipfile
 
 PREFIX = r"^\[\d\d:\d\d:\d\d\] \[Server thread/INFO\]: (?:\[Not Secure\] )?"
 NAME = r"([A-Za-z0-9_]{1,16})"
@@ -103,6 +104,15 @@ TOOLS = [
      "inputSchema": schema(["player", "note"], player=STR, note=STR)},
     {"name": "note_event", "description": "Save something important that happened on the server, for the long term.",
      "inputSchema": schema(["text"], text=STR)},
+    {"name": "look", "description": "Look at an online player now: health, food, level, place, what they wear, hold "
+                                    "and ride, plus what the server runs.",
+     "inputSchema": schema(["player"], player=STR)},
+    {"name": "find", "description": "Find a named pet or mob (name tag) and say where it is. Only works while "
+                                    "it is in a loaded area.",
+     "inputSchema": schema(["player", "name"], player=STR, name=STR)},
+    {"name": "next_steps", "description": "For guiding a player: what they did lately and a few goals within "
+                                          "reach. Secret and far-off goals are never included.",
+     "inputSchema": schema(["player"], player=STR)},
     {"name": "recall", "description": "Look up the past (saved events and old server logs) for a player's question. "
                                       "Runs in the background and returns at once; the answer arrives later as a "
                                       "'recall' event. keywords: names or words likely to be in the old lines.",
@@ -129,6 +139,49 @@ def history_line(line):
         if m:
             return line[1:6] + " " + shape.format(m[1], clean(m[2], 200))
     return None
+
+def plain(component):
+    """Visible text of a Minecraft text component ('' for translation keys)."""
+    if isinstance(component, str):
+        return component
+    if isinstance(component, list):
+        return "".join(map(plain, component))
+    if isinstance(component, dict):
+        return str(component.get("text", "")) + plain(component.get("extra", []))
+    return ""
+
+
+def advancements(world):
+    """id -> (parent, title, description, hidden) for every visible advancement in the datapacks."""
+    found = {}
+    path_re = re.compile(r"(?:^|/)data/([^/]+)/advancements/(.+)\.json$")
+
+    def add(path, read):
+        m = path_re.search(path.replace(os.sep, "/"))
+        if not m:
+            return
+        try:
+            data = json.loads(read())
+            show = data["display"]
+            found[f"{m[1]}:{m[2]}"] = (data.get("parent"), clean(plain(show["title"]), 60),
+                                       clean(plain(show.get("description", "")), 200), bool(show.get("hidden")))
+        except (ValueError, KeyError, TypeError, OSError):
+            pass
+
+    for pack in sorted(glob.glob(os.path.join(world, "datapacks", "*"))):
+        try:
+            if pack.endswith(".zip"):
+                with zipfile.ZipFile(pack) as z:
+                    for name in z.namelist():
+                        add(name, lambda: z.read(name))
+            else:
+                for name in glob.glob(os.path.join(pack, "data", "*", "advancements", "**", "*.json"),
+                                      recursive=True):
+                    with open(name, "rb") as fh:
+                        add(name, fh.read)
+        except (OSError, zipfile.BadZipFile):
+            continue
+    return found
 
 
 def mood(score):
@@ -460,6 +513,91 @@ class Bot:
         p["felt_at"] = time.time()
         self.save()
         return f"{name}: {p['affection']} ({mood(p['affection'])})"
+
+    def properties(self):
+        wanted = ("level-name", "difficulty", "gamemode", "motd", "hardcore", "pvp")
+        out = {}
+        try:
+            with open(os.path.join(self.a.server, "server.properties"), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    key, _, value = line.strip().partition("=")
+                    if key in wanted:  # never the passwords or addresses in this file
+                        out[key] = value
+        except OSError:
+            pass
+        return out
+
+    def look(self, args):
+        name = self.target(str(args.get("player", "")))
+        out = {"server": self.properties(),
+               "mods": sorted(os.path.basename(p)[:-4] for p in glob.glob(os.path.join(self.a.server, "mods", "*.jar")))}
+        for key, path in (("health", "Health"), ("food", "foodLevel"), ("xp_level", "XpLevel"),
+                          ("position", "Pos"), ("dimension", "Dimension"), ("holding", "SelectedItem.id")):
+            found = self.ask(f"data get entity {name} {path}", name)
+            if found:
+                out[key] = clean(found[1], 80)
+        for slot, piece in ((103, "head"), (102, "chest"), (101, "legs"), (100, "feet")):
+            worn = self.item(name, f"Inventory[{{Slot:{slot}b}}]")
+            out["wearing_" + piece] = worn or "nothing"
+        mount = self.ask(f"data get entity {name} RootVehicle.Entity.id", name)
+        if mount:
+            out["riding"] = clean(mount[1].strip('"'), 60)
+        return out
+
+    def item(self, player, path):
+        """'id (custom name)' of an item a player carries, or None."""
+        found = self.ask(f"data get entity {player} {path}.id", player)
+        if not found:
+            return None
+        text = found[1].strip('"')
+        named = self.ask(f"data get entity {player} {path}.tag.display.Name", player)
+        if named:
+            raw = named[1][1:-1].replace("\\'", "'")
+            try:
+                raw = plain(json.loads(raw))
+            except ValueError:
+                pass
+            text += f" ({raw})"
+        return clean(text, 100)
+
+    def find(self, args):
+        player = self.target(str(args.get("player", "")))
+        wanted = re.sub(r'["\\\[\]{}]', "", clean(args.get("name", ""), 40))
+        if not wanted:
+            raise ValueError("Which name?")
+        here = self.ask(f"data get entity {player} Pos", player)
+        there = self.ask(f'data get entity @e[type=!minecraft:player,name="{wanted}",limit=1] Pos', r"[^<\[].{0,60}?")
+        if not there:
+            return f"Nothing called {wanted} is loaded: it is far away, in another dimension, or gone."
+        x, y, z = (round(float(n)) for n in re.findall(r"-?\d+(?:\.\d+)?", there[1])[:3])
+        out = {"name": wanted, "x": x, "y": y, "z": z}
+        if here:
+            px, _, pz = (float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", here[1])[:3])
+            out["blocks_from_player"] = round(((x - px) ** 2 + (z - pz) ** 2) ** 0.5)
+        return out
+
+    def next_steps(self, args):
+        name = self.target(str(args.get("player", "")))
+        world = os.path.join(self.a.server, self.properties().get("level-name", "world"))
+        try:
+            with open(os.path.join(self.a.server, "usercache.json"), encoding="utf-8") as fh:
+                uuid = next(u["uuid"] for u in json.load(fh) if u["name"] == name)
+            if not re.fullmatch(r"[0-9a-f-]{36}", uuid):
+                raise ValueError("Bad player id.")
+            with open(os.path.join(world, "advancements", uuid + ".json"), encoding="utf-8") as fh:
+                progress = json.load(fh)
+        except (OSError, StopIteration, KeyError):
+            raise ValueError("No progress saved for this player yet.")
+        done = [k for k, v in progress.items() if isinstance(v, dict) and v.get("done")]
+        known = {k: v for k, v in advancements(world).items() if v[1].strip("? ") or k in done}
+        reach = [k for k, (parent, title, _, hidden) in known.items()
+                 if title.strip("? ") and not hidden and k not in done and (parent is None or parent in done)]
+
+        def card(k):
+            return {"title": known[k][1], "hint": known[k][2]}
+
+        return {"done_lately": [card(k) for k in done if k in known and known[k][1] and not known[k][3]][-5:],
+                "within_reach": [card(k) for k in random.sample(reach, min(5, len(reach)))]}
 
     def note_event(self, args):
         text = clean(args.get("text", ""), 200)
