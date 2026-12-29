@@ -178,6 +178,16 @@ class Tests(unittest.TestCase):
         out = self.bot.relative("An", 10, 70, 20, "overworld")
         self.assertEqual(out["exact_only_if_asked"], "x=10 y=70 z=20")
 
+    def test_gives_up_after_three_ignored_sulks(self):
+        self.bot.a.probe_every = 0
+        seen = []
+        for _ in range(5):
+            self.bot.since["An"] = 0
+            seen += [e["ignored_times"] for e in self.write() if e["type"] == "neglected"]
+        self.assertEqual(seen, [1, 2, 3])
+        self.write("<An> rin ơi")
+        self.assertNotIn("An", self.bot.ignored)
+
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):
             with self.assertRaises(ValueError):

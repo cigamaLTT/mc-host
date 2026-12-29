@@ -224,6 +224,7 @@ class Bot:
         self.backlog = []   # events read while probing
         self.since = {}     # player -> last time they talked to her (or came online)
         self.probed = {}    # player -> (time, what they were doing)
+        self.ignored = {}   # player -> sulks in a row that got no answer
         self.offset = 0
         self.online = set()
         for line in self.lines():  # learn who is online, ignore old chat
@@ -359,8 +360,11 @@ class Bot:
             if name not in self.online:
                 del self.since[name]
                 self.probed.pop(name, None)
+                self.ignored.pop(name, None)
         for name in sorted(self.online):
             silent = now - self.since.setdefault(name, now)
+            if self.ignored.get(name, 0) >= 3:  # she gave up until they speak
+                continue
             when, before = self.probed.get(name, (0, None))
             if not self.a.neglect or silent < self.a.neglect / 2 or now - when < self.a.probe_every:
                 continue
@@ -368,10 +372,16 @@ class Bot:
             self.probed[name] = (now, doing)
             if silent >= self.a.neglect + self.extra:
                 self.since[name] = now  # one sulk per stretch of silence
+                self.ignored[name] = self.ignored.get(name, 0) + 1
                 return [{"type": "neglected", "player": name, "minutes": int(silent // 60),
+                         "ignored_times": self.ignored[name],
                          "doing": doing, "for_a_while": bool(doing) and doing == before}]
             break  # one probe per round
         return []
+
+    def chatty(self):
+        """Online players she has not given up on."""
+        return sorted(n for n in self.online if self.ignored.get(n, 0) < 3)
 
     def wait_events(self, _):
         end = time.time() + self.a.wait
@@ -391,8 +401,8 @@ class Bot:
                     found = self.neglected()
                 except ValueError:  # server is off
                     pass
-            if not found and self.online and self.a.idle and now - self.last_event > self.a.idle + self.extra:
-                found = [{"type": "quiet", "player": random.choice(sorted(self.online))}]
+            if not found and self.chatty() and self.a.idle and now - self.last_event > self.a.idle + self.extra:
+                found = [{"type": "quiet", "player": random.choice(self.chatty())}]
             if found or now >= end:
                 break
             time.sleep(1)
@@ -412,6 +422,8 @@ class Bot:
             if name in asked:
                 p["affection"] = min(100, p["affection"] + 1)
                 p["talked_at"] = self.since[name] = time.time()
+                if self.ignored.get(name):
+                    info["ignored_you_times"] = self.ignored.pop(name)
             info.update(mood=mood(p["affection"]), affection=p["affection"])
             out["players"][name] = info
         if self.first:
