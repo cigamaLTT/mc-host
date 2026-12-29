@@ -32,7 +32,7 @@ Add `--components` for Minecraft 1.20.5+.
 - Gives directions the way a friend would (near which discovered place, which way), not coordinates. Exact x y z on request, after a small playful favour.
 - Sees what a player wears, holds and rides, and finds named pets.
 - Guides players without spoiling: reads their state and only the goals within reach, never hidden ones.
-- Tells jokes and fun facts, runs quizzes with prizes, and gives presents, all announced in chat. A helper
+- Offers jokes and fun facts, tells them bit by bit when someone wants to hear, runs quizzes with prizes, and gives presents, all announced in chat. A helper
   (`--research-command`) gathers the material from the web in batches.
 - Keeps an affection score and notes per player.
 - Gives random ordinary items or named food; shows hearts, sounds and small buffs.

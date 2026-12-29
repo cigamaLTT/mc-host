@@ -55,7 +55,7 @@ VI = {"bread": "Bánh mì", "apple": "Táo", "torch": "Đuốc", "oak_log": "G�
       "cooked_chicken": "Gà nướng", "melon_slice": "Miếng dưa hấu", "sweet_berries": "Quả mọng ngọt",
       "honey_bottle": "Chai mật ong", "mushroom_stew": "Súp nấm"}
 FUN = ("joke", "fact", "quiz")
-SPEAK = (*FUN, "quiz_over", "gift_idea", "neglected", "quiet", "recall", "danger")  # events that need words
+SPEAK = ("fun_offer", "quiz_over", "gift_idea", "neglected", "quiet", "recall", "danger")  # events that need words
 
 # action -> commands; {p} is a validated player name
 ACTIONS = {
@@ -181,12 +181,16 @@ TOOLS = [
      "inputSchema": schema()},
     {"name": "say", "description": "Say one short line in chat (aim under 110 characters; longer text is split into messages). Set 'to' to whisper it to one player.",
      "inputSchema": schema(["text"], text=STR, to=STR)},
+    {"name": "tell", "description": "Tell a joke or story bit by bit: 2 to 6 short lines, sent with a pause of a few "
+                                    "seconds between them. Build up first, keep the punchline for the last line.",
+     "inputSchema": schema(["lines"], lines={"type": "array", "items": STR, "minItems": 2, "maxItems": 6}, to=STR)},
     {"name": "gift", "description": "Give a player a present. kind=item: a random ordinary item. "
                                     "kind=food: random food carrying the name you choose (food_name).",
      "inputSchema": schema(["player", "kind"], player=STR, kind={"type": "string", "enum": ["item", "food"]},
                            food_name=STR)},
-    {"name": "fun", "description": "Get a Minecraft joke, fun fact or quiz question from your collection, e.g. when "
-                                   "a player asks for one. A quiz starts right away and comes with its answer.",
+    {"name": "fun", "description": "Get a Minecraft joke, fun fact or quiz question from your collection. Only after a "
+                                   "player asked for one or said yes to your offer. A quiz starts right away and "
+                                   "comes with its answer.",
      "inputSchema": schema(["kind"], kind={"type": "string", "enum": list(FUN)})},
     {"name": "quiz_winner", "description": "Someone answered the running quiz correctly: ends it and hands them a prize.",
      "inputSchema": schema(["player"], player=STR, food_name=STR)},
@@ -323,6 +327,8 @@ class Bot:
         self.state.setdefault("events", [])
         self.state.setdefault("fun", {k: [] for k in FUN})
         self.state.setdefault("fun_used", [])
+        self.must_tell = False    # a joke was taken out and has to go through tell()
+        self.offer = None         # {"kind", "until"}: she asked whether they want to hear one
         self.quiz = None          # {"question", "answer", "until", "players"}
         self.gather_job = None
         self.gather_after = 0
@@ -403,6 +409,8 @@ class Bot:
         follow_up = time.time() - self.talking.get(player, 0) < self.a.follow_up
         if self.quiz:  # anything said now may be an answer
             self.quiz["players"].add(player)
+            follow_up = True
+        if self.offer and time.time() < self.offer["until"]:  # may be a yes or a no
             follow_up = True
         if not (named or follow_up or self.a.all_chat):
             return None
@@ -792,6 +800,8 @@ class Bot:
             out["players"][name] = info
         if any(e["type"] in SPEAK or e.get("to_you") for e in found):
             out["speak_now"] = True  # the timing was already decided here; silence would be a bug
+        if self.offer and time.time() < self.offer["until"]:
+            out["you_offered"] = self.offer["kind"]
         if self.first:
             out["earlier"] = list(self.state["history"])
             out["memories"] = self.state["events"][-15:]
@@ -830,6 +840,9 @@ class Bot:
         text = clean(args.get("text", ""), 400)
         if not text:
             raise ValueError("Empty line.")
+        if self.must_tell:
+            self.must_tell = False
+            raise ValueError("Do not blurt it out: use the tell tool, 3 to 5 short lines, punchline last.")
         mine = [h["text"] for h in self.state["history"] if h["player"] == self.a.name]
         if text in mine[-8:]:
             raise ValueError("You said exactly that recently. Say something else or stay quiet.")
@@ -853,20 +866,40 @@ class Bot:
             self.spoke_at = now
         self.said.append(now)
         self.last_said = now
+        self.post(to, split_lines(text) or [text], self.a.line_delay)
+        return "Said."
+
+    def post(self, to, parts, delay):
+        """Send one or more chat messages; people chat in short lines, so each part is its own message."""
         head = f"<{self.a.name}> " if to == "@a" else f"<{self.a.name} → {to}> "
-        # people chat in short lines, not with semicolons: each part is its own message
-        parts = split_lines(text) or [text]
         for i, part in enumerate(parts):
             if i:
-                time.sleep(self.a.line_delay)
+                time.sleep(delay)
                 part = part[0].upper() + part[1:]
             msg = [{"text": head, "color": "light_purple"}, {"text": part, "color": "white"}]
             self.send(f"tellraw {to} " + json.dumps(msg, ensure_ascii=False))
             self.echo(head + part)
+        self.last_said = time.time()
         if to == "@a":
-            self.state["history"].append({"player": self.a.name, "text": text})
+            self.state["history"].append({"player": self.a.name, "text": " ".join(parts)})
             self.save()
-        return "Said."
+
+    def tell(self, args):
+        lines = args.get("lines")
+        lines = [clean(x, 160) for x in lines if clean(x, 160)][:6] if isinstance(lines, list) else []
+        if len(lines) < 2:
+            raise ValueError("Give 2 to 6 lines.")
+        if any(REFUSAL.search(x) for x in lines):
+            raise ValueError("Stay in character.")
+        to = self.target(str(args["to"])) if args.get("to") else "@a"
+        self.must_tell = False
+        now = time.time()
+        for name in {to} - {"@a"} or self.asked:
+            self.talking[name] = now
+        self.owed = max(0, self.owed - 1)
+        self.said.append(now)
+        self.post(to, lines, self.a.tell_delay)
+        return "Told."
 
     def cooldown(self, name, key, seconds):
         left = seconds - (time.time() - self.player(name)[key])
@@ -932,13 +965,16 @@ class Bot:
             pass
         self.gather_after = time.time() + 1800  # also the pause after a failure
 
-    def pick(self, kind):
-        """Take one from the collection; None while it is empty."""
-        pool = self.state["fun"][kind]
-        if len(pool) < 4 and self.a.research_command and time.time() > self.gather_after \
-                and not (self.gather_job and self.gather_job.is_alive()):
+    def restock(self):
+        if min(map(len, self.state["fun"].values())) < 4 and self.a.research_command \
+                and time.time() > self.gather_after and not (self.gather_job and self.gather_job.is_alive()):
             self.gather_job = threading.Thread(target=self.gather, daemon=True)
             self.gather_job.start()
+
+    def pick(self, kind):
+        """Take one from the collection; None while it is empty."""
+        self.restock()
+        pool = self.state["fun"][kind]
         if not pool:
             return None
         one = pool.pop(random.randrange(len(pool)))
@@ -955,10 +991,15 @@ class Bot:
         if kind == "quiz" and self.quiz:
             raise ValueError("A quiz is already running.")
         one = self.pick(kind)
+        self.offer = None
         self.save()
         if not one:
             raise ValueError("The collection is still being gathered; try again in a few minutes.")
-        return one
+        if kind == "quiz":
+            return one
+        self.must_tell = True
+        return {**one, "now": "Tell this with the tell tool: 3 to 5 short lines, opening, build-up, a hesitant pause, "
+                              "and only the last line gives the punchline or the surprise."}
 
     def quiz_winner(self, args):
         name = self.target(str(args.get("player", "")))
@@ -985,11 +1026,14 @@ class Bot:
                     del self.gift_due[name]
                     return [{"type": "gift_idea", "player": name}]
         if self.a.fun_every and now >= self.fun_due:
-            kind = random.choice(FUN)
-            one = self.pick(kind)
-            self.fun_due = now + (self.a.fun_every * random.uniform(1, 1.5) if one else 60)
-            if one:
-                return [{"type": kind, "player": random.choice(who), **one}]
+            self.restock()
+            ready = [k for k in FUN if self.state["fun"][k]]
+            self.fun_due = now + (self.a.fun_every * random.uniform(1, 1.5) if ready else 60)
+            if ready:  # she only asks; the joke itself comes from fun() once somebody says yes
+                self.offer = {"kind": random.choice(ready), "until": now + 120}
+                return [{"type": "fun_offer", "player": random.choice(who), "kind": self.offer["kind"],
+                         "how": "Only ask, shy and tsundere: you just happened to remember one, you are not dying to "
+                                "tell it, they may listen if they insist."}]
         return []
 
     def act(self, args):
@@ -1373,6 +1417,7 @@ def options(argv=None):
     p.add_argument("--journal", default="", help="MC Host's journal.db, default: next to the server folder")
     p.add_argument("--vitals-every", type=float, default=3, help="seconds between reading health etc, 0 = never")
     p.add_argument("--activity-every", type=float, default=30, help="batch ordinary happenings this long")
+    p.add_argument("--tell-delay", type=float, default=4, help="pause between the lines of a joke or story")
     p.add_argument("--fire-every", type=float, default=8, help="seconds between fire checks, 0 = never")
     p.add_argument("--give-up", type=int, default=900, help="after three ignored sulks, seconds before trying again")
     p.add_argument("--probe-every", type=int, default=90, help="seconds between looks at what a player does")

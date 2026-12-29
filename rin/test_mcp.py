@@ -20,7 +20,7 @@ class Tests(unittest.TestCase):
         with open(self.log, "w") as f:
             f.write(P + "An joined the game\n" + P + "<An> rin old message\n")
         self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0", "--line-delay", "0", "--vitals-every", "0", "--inventory-every", "0", "--fun-every", "0",
-                                 "--gift-every", "0"]))
+                                 "--gift-every", "0", "--tell-delay", "0"]))
         self.sent = []
         self.bot.send = self.sent.append
         self.bot.state["announced_at"] = float("inf")
@@ -281,6 +281,21 @@ class Tests(unittest.TestCase):
         self.bot.gift_due["An"] = 0
         self.assertEqual(self.write()[0]["type"], "gift_idea")
 
+    def test_offers_first_and_tells_in_steps(self):
+        self.bot.a.fun_every, self.bot.fun_due = 600, 0
+        self.bot.state["fun"]["joke"] = ["bí mật chưa kể"]
+        out = self.bot.wait_events({})
+        self.assertEqual((out["events"][0]["type"], out["you_offered"]), ("fun_offer", "joke"))
+        self.assertNotIn("bí mật", json.dumps(out, ensure_ascii=False))
+        self.assertTrue(self.write("<An> ừ kể đi")[0]["to_you"])
+        self.assertEqual(self.bot.fun({"kind": "joke"})["text"], "bí mật chưa kể")
+        self.assertNotIn("you_offered", self.bot.wait_events({}))
+        with self.assertRaises(ValueError):
+            self.bot.say({"text": "kể một lèo"})
+        self.sent.clear()
+        self.bot.tell({"lines": ["mở", "dẫn", "chốt"]})
+        self.assertEqual(len(self.sent), 3)
+
     def test_quiz(self):
         self.bot.state["fun"]["quiz"] = [{"question": "Con gì nổ?", "answer": "Creeper"}]
         self.assertEqual(self.bot.fun({"kind": "quiz"})["answer"], "Creeper")
@@ -301,7 +316,7 @@ class Tests(unittest.TestCase):
             self.bot.fun({"kind": "joke"})
         self.bot.gather_job.join()
         self.assertEqual(self.bot.state["fun"], {"joke": ["a"], "fact": ["b"], "quiz": []})
-        self.assertEqual(self.bot.fun({"kind": "joke"}), {"text": "a"})
+        self.assertEqual(self.bot.fun({"kind": "joke"})["text"], "a")
 
     def test_cause_of_damage(self):
         self.bot.a.vitals_every, self.bot.a.activity_every = 0.001, 0
