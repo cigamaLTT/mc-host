@@ -21,6 +21,7 @@ import unicodedata
 PREFIX = r"^\[\d\d:\d\d:\d\d\] \[Server thread/INFO\]: (?:\[Not Secure\] )?"
 NAME = r"([A-Za-z0-9_]{1,16})"
 CHAT = re.compile(PREFIX + "<" + NAME + r"> (.*)$")
+CONSOLE = re.compile(PREFIX + r"\[Server\] (.*)$")  # the owner using "say" in the console
 JOIN = re.compile(PREFIX + NAME + r" (joined|left) the game$")
 ADVANCEMENT = re.compile(PREFIX + NAME + r" has (?:made the advancement|completed the challenge|reached the goal) \[(.+)\]$")
 DEATH = re.compile(PREFIX + NAME + r" ((?:was (?:slain|shot|blown up|killed|fireballed|pummeled|impaled|squashed|"
@@ -211,6 +212,11 @@ class Bot:
             self.online.add(m[1])
             if re.search(rf"(?<!\w){re.escape(self.a.name)}(?!\w)", m[2], re.I):
                 return {"type": "chat", "player": m[1], "text": clean(m[2], 300)}
+            return None
+        m = CONSOLE.match(line)
+        if m:
+            if re.search(rf"(?<!\w){re.escape(self.a.name)}(?!\w)", m[1], re.I):
+                return {"type": "chat", "player": "Server", "text": clean(m[1], 300)}
             return None
         m = ADVANCEMENT.match(line)
         if m:

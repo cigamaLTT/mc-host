@@ -20,6 +20,7 @@ Add `--components` for Minecraft 1.20.5+.
   is in your hand (read-only `data get` checks; tune with `--neglect`, `--probe-every`).
 - Notices when you have not talked to her for days.
 - Hands every other game message about a player to the model, and keeps her brief.
+- Answers the console too: `say rin ...`.
 - Keeps an affection score and notes per player.
 - Gives random ordinary items or named food; shows hearts, sounds and small buffs.
 

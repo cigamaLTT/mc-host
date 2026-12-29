@@ -117,6 +117,10 @@ class Tests(unittest.TestCase):
             self.assertIn("[Rin/CHAT]: <Rin> rin đây", f.read())
         self.assertEqual(self.write(), [])
 
+    def test_console_say_reaches_her(self):
+        events = self.write("[Not Secure] [Server] rin ơi", "[Server] hello", "<An> [Server] x")
+        self.assertEqual([(e["player"], e["text"]) for e in events], [("Server", "rin ơi")])
+
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):
             with self.assertRaises(ValueError):
