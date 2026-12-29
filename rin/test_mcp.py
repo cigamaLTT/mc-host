@@ -283,7 +283,7 @@ class Tests(unittest.TestCase):
 
     def test_offers_first_and_tells_in_steps(self):
         self.bot.a.fun_every, self.bot.fun_due = 600, 0
-        self.bot.state["fun"]["joke"] = ["bí mật chưa kể"]
+        self.bot.state["fun"]["joke"] = [{"text": "bí mật chưa kể", "source": "s"}]
         out = self.bot.wait_events({})
         self.assertEqual((out["events"][0]["type"], out["you_offered"]), ("fun_offer", "joke"))
         self.assertNotIn("bí mật", json.dumps(out, ensure_ascii=False))
@@ -307,16 +307,22 @@ class Tests(unittest.TestCase):
         self.bot.quiz = {"question": "q", "answer": "a", "until": 0, "players": set()}
         self.assertEqual(self.write()[0]["type"], "quiz_over")
 
-    def test_collection_is_gathered_by_the_helper(self):
-        script = os.path.join(self.bot.a.server, "helper.sh")
-        with open(script, "w") as f:
-            f.write("cat >/dev/null; echo 'Đây: {\"joke\": [\"a\", 5], \"fact\": [\"b\"], \"quiz\": [{\"question\": \"c\"}]}'")
-        self.bot.a.research_command = "sh " + script
+    def test_only_jokes_with_a_real_post_are_kept(self):
+        url = "https://www.reddit.com/r/dadjokes/comments/abc123/creeper/"
+        reply = {"joke": [{"vi": "a", "source": url}, {"vi": "bịa"}, {"vi": "bịa", "source": "https://reddit.com/"}, "bịa"],
+                 "fact": ["b", 5], "quiz": [{"question": "c"}]}
+        path = os.path.join(self.bot.a.server, "reply")
+        with open(path, "w") as f:
+            json.dump(reply, f)
+        self.bot.a.research_command = "cat " + path
         with self.assertRaises(ValueError):
             self.bot.fun({"kind": "joke"})
         self.bot.gather_job.join()
-        self.assertEqual(self.bot.state["fun"], {"joke": ["a"], "fact": ["b"], "quiz": []})
-        self.assertEqual(self.bot.fun({"kind": "joke"})["text"], "a")
+        self.assertEqual(self.bot.state["fun"], {"joke": [{"text": "a", "source": url, "topic": x} for x in m.TOPICS],
+                                                  "fact": ["b"], "quiz": []})
+        self.assertEqual(self.bot.fun({"kind": "joke", "topic": "anime"})["text"], "a")
+        self.assertEqual({x["topic"] for x in self.bot.state["fun"]["joke"]}, {"minecraft", "other"})
+        self.assertIn("a", self.bot.state["fun_used"])
 
     def test_cause_of_damage(self):
         self.bot.a.vitals_every, self.bot.a.activity_every = 0.001, 0
