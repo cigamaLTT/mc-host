@@ -664,7 +664,7 @@ class Bot:
         The tag is not "Server thread", so it is never read back as a game event."""
         try:
             with open(self.log, "a", encoding="utf-8") as f:
-                f.write(time.strftime("[%H:%M:%S] ") + f"[{self.a.name}/CHAT]: {line}\n")
+                f.write(time.strftime("[%H:%M:%S] ") + f"[{self.a.name}/INFO]: {line}\n")
         except OSError:
             pass  # read-only log: the game chat still works
 
