@@ -12,6 +12,7 @@ import os
 import random
 import re
 import shlex
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -136,6 +137,9 @@ TOOLS = [
                                        "blocks by direction). With 'question', a helper may describe it and the "
                                        "answer arrives later as a 'recall' event.",
      "inputSchema": schema(["player"], player=STR, question=STR)},
+    {"name": "activity", "description": "The panel's journal of a player: what they mined, killed, crafted, used, "
+                                       "how far they went, damage, deaths. Newest last.",
+     "inputSchema": schema(["player"], player=STR, hours={"type": "integer", "minimum": 1, "maximum": 168})},
     {"name": "next_steps", "description": "For guiding a player: what they did lately and a few goals within "
                                           "reach. Secret and far-off goals are never included.",
      "inputSchema": schema(["player"], player=STR)},
@@ -255,6 +259,9 @@ class Bot:
         self.talking = {}     # player -> when she last answered them
         self.asked = set()    # who spoke to her in the latest events
         self.first = True
+        self.journal_path = a.journal or os.path.join(os.path.dirname(os.path.abspath(a.server)), "journal.db")
+        newest = self.journal("SELECT max(id) FROM events")
+        self.journal_seen = newest[0][0] or 0 if newest else 0
         self.last_event = time.time()
         self.extra = random.uniform(0, a.jitter)  # so she is not on a clock
 
@@ -388,6 +395,40 @@ class Bot:
                 return [{"type": "danger", "player": name, "text": "on fire right now", "health": found[1]}]
         return []
 
+    def journal(self, sql, args=()):
+        """Read-only query on MC Host's journal; empty if there is none."""
+        if not os.path.exists(self.journal_path):
+            return []
+        try:
+            con = sqlite3.connect(f"file:{self.journal_path}?mode=ro", uri=True, timeout=2)
+            try:
+                return con.execute(sql, args).fetchall()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return []
+
+    def news(self):
+        """Activity summaries the panel has written since we last looked."""
+        rows = self.journal("SELECT id, player, text FROM events WHERE id > ? AND kind = 'activity' ORDER BY id",
+                            (self.journal_seen,))
+        if rows:
+            self.journal_seen = rows[-1][0]
+        return [{"type": "activity", "player": p, "text": clean(t, 300)} for _, p, t in rows if p in self.online]
+
+    def activity(self, args):
+        name = str(args.get("player", ""))
+        if not re.fullmatch(NAME, name):
+            raise ValueError("Unknown player.")
+        hours = max(1, min(168, int(args.get("hours") or 2)))
+        rows = self.journal("SELECT t, kind, text FROM events WHERE player = ? AND t > ? AND kind IN "
+                            "('activity','death','advancement','join','leave') ORDER BY t DESC LIMIT 40",
+                            (name, time.time() - hours * 3600))
+        if not rows:
+            return "Nothing in the journal."
+        return "\n".join(f"{time.strftime('%d/%m %H:%M', time.localtime(t))} {k}: {clean(x, 250)}"
+                         for t, k, x in reversed(rows))
+
     def vitals(self):
         """Damage, eating, levels, kills and so on, gathered and handed over in batches."""
         now = time.time()
@@ -499,7 +540,7 @@ class Bot:
             now = time.time()
             if not found:
                 try:
-                    found = self.danger() or self.vitals() or self.neglected()
+                    found = self.danger() or self.vitals() or self.news() or self.neglected()
                 except ValueError:  # server is off
                     pass
             if not found and self.chatty() and self.a.idle and now - self.last_event > self.a.idle + self.extra:
@@ -953,6 +994,7 @@ def options(argv=None):
     p.add_argument("--neglect", type=int, default=180, help="seconds ignored before she sulks, 0 = never")
     p.add_argument("--jitter", type=float, default=60, help="random extra seconds on --idle and --neglect")
     p.add_argument("--line-delay", type=float, default=1.5, help="pause between the parts of one reply")
+    p.add_argument("--journal", default="", help="MC Host's journal.db, default: next to the server folder")
     p.add_argument("--vitals-every", type=float, default=3, help="seconds between reading health etc, 0 = never")
     p.add_argument("--activity-every", type=float, default=30, help="batch ordinary happenings this long")
     p.add_argument("--fire-every", type=float, default=8, help="seconds between fire checks, 0 = never")

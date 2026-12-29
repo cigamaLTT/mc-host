@@ -1,6 +1,7 @@
 import gzip
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -220,6 +221,20 @@ class Tests(unittest.TestCase):
         event = self.bot.vitals()[0]
         self.assertEqual((event["type"], event["lost_hearts"], event["hearts_left"]), ("danger", 7, 3))
         self.assertIn("ate", event)
+
+    def test_journal_activity(self):
+        self.bot.journal_path = os.path.join(self.bot.a.server, "journal.db")
+        con = sqlite3.connect(self.bot.journal_path)
+        con.execute("CREATE TABLE events(id INTEGER PRIMARY KEY, t REAL, kind TEXT, player TEXT, text TEXT)")
+        for kind, text in (("activity", "Giết 58"), ("command", "/msg bí mật")):
+            con.execute("INSERT INTO events(t,kind,player,text) VALUES(?,?,?,?)", (time.time(), kind, "An", text))
+        con.commit()
+        con.close()
+        self.assertEqual([e["text"] for e in self.bot.news()], ["Giết 58"])
+        self.assertEqual(self.bot.news(), [])
+        out = self.bot.activity({"player": "An"})
+        self.assertIn("Giết 58", out)
+        self.assertNotIn("bí mật", out)
 
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):
