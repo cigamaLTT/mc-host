@@ -93,6 +93,34 @@ def plain_name(raw):
     return v if isinstance(v, str) else str(v.get("text", "")) if isinstance(v, dict) else ""
 
 
+def _saved(world, folder, key):
+    for path in sorted(glob.glob(os.path.join(world, "**", folder, "r.*.mca"), recursive=True)):
+        where = os.path.relpath(os.path.dirname(os.path.dirname(path)), world)
+        where = {".": "overworld", "DIM-1": "the_nether", "DIM1": "the_end"}.get(where, os.path.basename(where))
+        for i in range(1024):
+            try:
+                data = chunk(path, i)
+            except (ValueError, OSError, zlib.error, struct.error, EOFError):
+                continue
+            for e in (data or {}).get(key, []):
+                yield where, e
+
+
+def entities(world):
+    """(dimension, entity) for every entity saved on disk, riders included."""
+    for where, e in _saved(world, "entities", "Entities"):
+        stack = [e]
+        while stack:
+            e = stack.pop()
+            stack += e.get("Passengers", [])
+            yield where, e
+
+
+def block_entities(world):
+    """(dimension, block entity): chests, signs, command blocks... Slow on big worlds."""
+    yield from _saved(world, "region", "block_entities")
+
+
 def find_saved(world, name):
     """Named entities saved on disk, in any dimension, loaded or not."""
     found, wanted = [], name.casefold()

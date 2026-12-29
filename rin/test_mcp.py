@@ -2,12 +2,14 @@ import gzip
 import json
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import time
 import unittest
 import zipfile
 
+import lab
 import mcp_server as m
 
 P = "[10:00:00] [Server thread/INFO]: "
@@ -354,6 +356,42 @@ class Tests(unittest.TestCase):
         self.assertEqual(after(rin_hp=6), ["attacked by a mob or player"])
         stamp[0] = 801  # only the game forgetting the attacker
         self.assertEqual(after(rin_hp=5), ["unknown"])
+
+    def test_promise_needs_a_search(self):
+        with self.assertRaises(ValueError):
+            self.bot.say({"text": "Hừm, để mình tìm mấy bé ngựa thuần hóa đã."})
+        self.bot.say({"text": "Để mình yên coi!"[:12]})
+        self.bot.answers.append({"type": "recall", "player": "An", "question": "q", "answer": "a"})
+        self.bot.owed = 1
+        self.bot.say({"text": "Chờ mình tìm chút nha."})
+
+    def test_no_offer_on_top_of_a_question(self):
+        self.bot.a.fun_every, self.bot.fun_due = 600, 0
+        self.bot.state["fun"]["quiz"] = [{"question": "q", "answer": "a"}]
+        self.write("<An> rin ơi ngựa đâu")
+        self.assertEqual(self.bot.treats(), [])
+        self.bot.player("An")["talked_at"] -= 100
+        self.assertEqual(self.bot.treats()[0]["type"], "fun_offer")
+
+    def test_quiz_answer_is_not_announced_twice(self):
+        self.bot.quiz = {"question": "q", "answer": "Xương rồng.", "until": time.time() + 99, "players": set()}
+        self.bot.say({"text": "Đáp án là xương rồng đó."})
+        self.bot.quiz["until"] = 0
+        self.assertEqual(self.write(), [])
+        self.assertIsNone(self.bot.quiz)
+
+    def test_lab_is_sandboxed(self):
+        if not shutil.which("bwrap"):
+            self.skipTest("no bubblewrap")
+        d = self.bot.a.server
+        with open(os.path.join(d, "server.properties"), "w") as f:
+            f.write("rcon.password=hunter2")
+        box = lab.Lab(self.bot.a)
+        self.assertIn("joined", box.run_python({"code": "print(open('/mc/server/console.log').read())"}))
+        for code in ("open('/mc/server/x','w')", "open('/etc/passwd')", "open('/home')",
+                     "import socket; socket.create_connection(('1.1.1.1', 53), 3)"):
+            self.assertIn("[error]", box.run_python({"code": code}), code)
+        self.assertNotIn("hunter2", box.run_python({"code": "print(open('/mc/server/server.properties').read())"}))
 
     def test_xp(self):
         self.assertEqual(m.xp_total(33) - m.xp_total(29), 470)
