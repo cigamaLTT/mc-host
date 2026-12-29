@@ -506,9 +506,15 @@ class Bot:
             self.spoke_at = now
         self.said.append(now)
         head = f"<{self.a.name}> " if to == "@a" else f"<{self.a.name} → {to}> "
-        msg = [{"text": head, "color": "light_purple"}, {"text": text, "color": "white"}]
-        self.send(f"tellraw {to} " + json.dumps(msg, ensure_ascii=False))
-        self.echo(head + text)
+        # people chat in short lines, not with semicolons: each part is its own message
+        parts = [p.strip() for p in re.split(r"[;；]", text) if p.strip()][:3] or [text]
+        for i, part in enumerate(parts):
+            if i:
+                time.sleep(self.a.line_delay)
+                part = part[0].upper() + part[1:]
+            msg = [{"text": head, "color": "light_purple"}, {"text": part, "color": "white"}]
+            self.send(f"tellraw {to} " + json.dumps(msg, ensure_ascii=False))
+            self.echo(head + part)
         if to == "@a":
             self.state["history"].append({"player": self.a.name, "text": text})
             self.save()
@@ -864,6 +870,7 @@ def options(argv=None):
     p.add_argument("--idle", type=int, default=180, help="quiet seconds before a 'quiet' event, 0 = never")
     p.add_argument("--neglect", type=int, default=180, help="seconds ignored before she sulks, 0 = never")
     p.add_argument("--jitter", type=float, default=60, help="random extra seconds on --idle and --neglect")
+    p.add_argument("--line-delay", type=float, default=1.5, help="pause between the parts of one reply")
     p.add_argument("--fire-every", type=float, default=8, help="seconds between fire checks, 0 = never")
     p.add_argument("--probe-every", type=int, default=90, help="seconds between looks at what a player does")
     p.add_argument("--probe-delay", type=float, default=1.0, help="seconds to wait for each answer")

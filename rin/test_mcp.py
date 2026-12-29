@@ -15,7 +15,7 @@ class Tests(unittest.TestCase):
         self.log = os.path.join(d, "console.log")
         with open(self.log, "w") as f:
             f.write(P + "An joined the game\n" + P + "<An> rin old message\n")
-        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0"]))
+        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0", "--line-delay", "0"]))
         self.sent = []
         self.bot.send = self.sent.append
         self.bot.state["announced_at"] = float("inf")
@@ -196,6 +196,11 @@ class Tests(unittest.TestCase):
         self.bot.say({"text": "coi chừng"})
         with self.assertRaises(ValueError):
             self.bot.say({"text": "coi chừng"})
+
+    def test_semicolon_becomes_two_messages(self):
+        self.bot.say({"text": "Hứ, im lâu thế; mình chỉ hỏi thôi"})
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn('"Mình chỉ hỏi thôi"', self.sent[1])
 
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):
