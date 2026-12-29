@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""MCP server (stdio) that lets any model live in a Minecraft server as a chat character.
+
+Reads console.log, writes to console.fifo (the layout MC Host uses). The model only gets the
+tools below: every console command is built here, player text never becomes a command.
+"""
+import argparse
+import json
+import os
+import random
+import re
+import sys
+import threading
+import time
+
+PREFIX = r"^\[\d\d:\d\d:\d\d\] \[Server thread/INFO\]: (?:\[Not Secure\] )?"
+NAME = r"([A-Za-z0-9_]{1,16})"
+CHAT = re.compile(PREFIX + "<" + NAME + r"> (.*)$")
+JOIN = re.compile(PREFIX + NAME + r" (joined|left) the game$")
+ADVANCEMENT = re.compile(PREFIX + NAME + r" has (?:made the advancement|completed the challenge|reached the goal) \[(.+)\]$")
+DEATH = re.compile(PREFIX + NAME + r" ((?:was (?:slain|shot|blown up|killed|fireballed|pummeled|impaled|squashed|"
+                   r"skewered|struck|frozen|stung|doomed|poked|pricked|burnt)|drowned|fell|hit the ground|blew up|"
+                   r"burned to death|went up in flames|tried to swim|starved|suffocated|died|withered away|"
+                   r"walked into|experienced kinetic energy|discovered the floor|froze to death).*)$")
+
+ITEMS = [("bread", 3), ("apple", 3), ("torch", 16), ("oak_log", 8), ("cobblestone", 16), ("stick", 8),
+         ("string", 4), ("leather", 2), ("paper", 5), ("coal", 6), ("feather", 4), ("flower_pot", 1),
+         ("poppy", 1), ("dandelion", 1), ("clay_ball", 6), ("bone", 3), ("wheat_seeds", 8), ("glass_bottle", 2)]
+FOODS = ["bread", "cookie", "cake", "pumpkin_pie", "apple", "baked_potato", "cooked_beef",
+         "cooked_chicken", "melon_slice", "sweet_berries", "honey_bottle", "mushroom_stew"]
+
+# action -> commands; {p} is a validated player name
+ACTIONS = {
+    "hearts": ["execute at {p} run particle minecraft:heart ~ ~2 ~ 0.5 0.3 0.5 0 8"],
+    "angry": ["execute at {p} run particle minecraft:angry_villager ~ ~2 ~ 0.4 0.3 0.4 0 8"],
+    "sparkle": ["execute at {p} run particle minecraft:happy_villager ~ ~1 ~ 0.6 0.8 0.6 0 20"],
+    "purr": ["execute at {p} run playsound minecraft:entity.cat.purr master {p} ~ ~ ~ 1 1.3"],
+    "hmph": ["execute at {p} run playsound minecraft:entity.villager.no master {p} ~ ~ ~ 1 1.6"],
+    "regeneration": ["effect give {p} minecraft:regeneration 10 0"],
+    "speed": ["effect give {p} minecraft:speed 60 0"],
+    "night_vision": ["effect give {p} minecraft:night_vision 120 0"],
+}
+
+# A stock assistant refusal breaks the character, so it is swapped for one of her own lines.
+REFUSAL = re.compile(
+    r"(?:tôi|mình|em) (?:rất tiếc,? )?(?:không|chẳng) (?:thể|được phép) (?:giúp|hỗ trợ|thực hiện|đáp ứng|cung cấp|"
+    r"làm (?:việc|điều) (?:này|đó))|(?:xin lỗi|rất tiếc).{0,40}(?:không thể|không được phép)|"
+    r"(?:vi phạm|theo) (?:chính sách|nguyên tắc) (?:của|sử dụng|nội dung)|"
+    r"\bI(?: a|')m (?:sorry|unable)\b|\bI (?:can(?:'|’)?t|cannot|won't) (?:help|assist|comply|do that)|"
+    r"\b(?:usage|content) polic", re.I)
+HUFFS = [
+    "Hả?! Ai thèm làm chuyện đó chứ, đồ ngốc!",
+    "Không là không! Đừng có nhìn mình kiểu đó.",
+    "Bạn nghĩ mình dễ dụ vậy hả? Còn lâu nhé!",
+    "Hứ, chuyện đó thì mơ đi. Hỏi cái khác xem.",
+    "M-mình không làm đâu! Không phải vì lo cho bạn đâu đấy!",
+]
+
+
+def schema(required=(), **props):
+    return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
+
+
+STR = {"type": "string"}
+TOOLS = [
+    {"name": "wait_events",
+     "description": "Wait until something happens: a player mentions you, joins, leaves, dies or earns an "
+                    "advancement, or the chat has been quiet for a long time. Returns the events with what "
+                    "you remember about those players; empty if the wait timed out.",
+     "inputSchema": schema()},
+    {"name": "say", "description": "Say one short line in chat (max 200 chars). Set 'to' to whisper it to one player.",
+     "inputSchema": schema(["text"], text=STR, to=STR)},
+    {"name": "gift", "description": "Give a player a present. kind=item: a random ordinary item. "
+                                    "kind=food: random food carrying the name you choose (food_name).",
+     "inputSchema": schema(["player", "kind"], player=STR, kind={"type": "string", "enum": ["item", "food"]},
+                           food_name=STR)},
+    {"name": "act", "description": "Show a feeling on a player: particles, a sound, or a small harmless buff.",
+     "inputSchema": schema(["player", "action"], player=STR, action={"type": "string", "enum": list(ACTIONS)})},
+    {"name": "feel", "description": "Change how fond you are of a player, from -3 to +3.",
+     "inputSchema": schema(["player", "change"], player=STR, change={"type": "integer", "minimum": -3, "maximum": 3})},
+    {"name": "remember", "description": "Write down one short fact about a player to remember next time.",
+     "inputSchema": schema(["player", "note"], player=STR, note=STR)},
+]
+
+
+def clean(text, limit):
+    """One line, no colour codes, no control characters."""
+    text = "".join(c if c.isprintable() else " " for c in str(text)).replace("§", "")
+    return " ".join(text.split())[:limit]
+
+
+def mood(score):
+    for limit, label in ((-10, "sulking"), (10, "cold"), (30, "warming up"), (60, "secretly fond")):
+        if score < limit:
+            return label
+    return "very attached"
+
+
+class Bot:
+    def __init__(self, a):
+        self.a = a
+        self.log = os.path.join(a.server, "console.log")
+        self.fifo = os.path.join(a.server, "console.fifo")
+        os.makedirs(a.state, exist_ok=True)
+        self.state_file = os.path.join(a.state, "state.json")
+        try:
+            with open(self.state_file, encoding="utf-8") as f:
+                self.state = json.load(f)
+        except (OSError, ValueError):
+            self.state = {}
+        self.state.setdefault("history", [])
+        self.state.setdefault("players", {})
+        self.offset = 0
+        self.online = set()
+        for line in self.lines():  # learn who is online, ignore old chat
+            self.track(line)
+        self.said = []
+        self.first = True
+        self.last_event = time.time()
+
+    def player(self, name):
+        p = self.state["players"].setdefault(name, {})
+        for key, default in (("affection", 0), ("notes", []), ("gift_at", 0), ("act_at", 0),
+                             ("felt_at", 0)):
+            p.setdefault(key, default)
+        return p
+
+    def save(self):
+        self.state["history"] = self.state["history"][-30:]
+        tmp = self.state_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.state, f, ensure_ascii=False)
+        os.replace(tmp, self.state_file)
+
+    def lines(self):
+        """Complete lines added to the log since the last call."""
+        while True:
+            if os.path.getsize(self.log) < self.offset:  # server restarted, new log
+                self.offset = 0
+                self.online.clear()
+            with open(self.log, "rb") as f:
+                f.seek(self.offset)
+                data = f.read(1 << 20)
+            end = data.rfind(b"\n") + 1
+            if not end:
+                return
+            self.offset += end
+            yield from data[:end].decode("utf-8", "replace").splitlines()
+
+    def track(self, line):
+        m = JOIN.match(line)
+        if m:
+            (self.online.add if m[2] == "joined" else self.online.discard)(m[1])
+        return m
+
+    def parse(self, line):
+        m = self.track(line)
+        if m:
+            return {"type": "join" if m[2] == "joined" else "leave", "player": m[1]}
+        m = CHAT.match(line)
+        if m:
+            self.online.add(m[1])
+            if re.search(rf"(?<!\w){re.escape(self.a.name)}(?!\w)", m[2], re.I):
+                return {"type": "chat", "player": m[1], "text": clean(m[2], 300)}
+            return None
+        m = ADVANCEMENT.match(line)
+        if m:
+            return {"type": "advancement", "player": m[1], "text": clean(m[2], 100)}
+        m = DEATH.match(line)
+        if m and m[1] in self.online:
+            return {"type": "death", "player": m[1], "text": clean(m[2], 150)}
+        return None
+
+    def wait_events(self, _):
+        end = time.time() + self.a.wait
+        while True:
+            found = [e for e in map(self.parse, self.lines()) if e]
+            now = time.time()
+            if not found and self.online and self.a.idle and now - self.last_event > self.a.idle:
+                found = [{"type": "quiet", "player": random.choice(sorted(self.online))}]
+            if found or now >= end:
+                break
+            time.sleep(1)
+        if found:
+            self.last_event = time.time()
+        found = found[-8:]
+        out = {"events": found, "online": sorted(self.online), "players": {}}
+        for name in {e["player"] for e in found}:
+            p = self.player(name)
+            if any(e["type"] == "chat" and e["player"] == name for e in found):
+                p["affection"] = min(100, p["affection"] + 1)
+            out["players"][name] = {"mood": mood(p["affection"]), "affection": p["affection"], "notes": p["notes"]}
+        if self.first:
+            out["earlier"] = list(self.state["history"])
+            self.first = False
+        self.state["history"] += [e for e in found if e["type"] == "chat"]
+        self.save()
+        return out
+
+    def send(self, command):
+        try:
+            fd = os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            raise ValueError("The server is off.")
+        try:
+            os.write(fd, (command + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+
+    def target(self, name):
+        """Only players who are online can be named in a command."""
+        if name not in self.online or not re.fullmatch(NAME, name):
+            raise ValueError(f"{clean(name, 16)} is not online.")
+        return name
+
+    def say(self, args):
+        text = clean(args.get("text", ""), 200)
+        if not text:
+            raise ValueError("Empty line.")
+        if REFUSAL.search(text):
+            text = random.choice(HUFFS)
+        to = self.target(str(args["to"])) if args.get("to") else "@a"
+        now = time.time()
+        self.said = [t for t in self.said if now - t < 60]
+        if len(self.said) >= self.a.per_minute:
+            raise ValueError("Too chatty, wait a minute.")
+        self.said.append(now)
+        head = f"<{self.a.name}> " if to == "@a" else f"<{self.a.name} → {to}> "
+        msg = [{"text": head, "color": "light_purple"}, {"text": text, "color": "white"}]
+        self.send(f"tellraw {to} " + json.dumps(msg, ensure_ascii=False))
+        if to == "@a":
+            self.state["history"].append({"player": self.a.name, "text": text})
+            self.save()
+        return "Said."
+
+    def cooldown(self, name, key, seconds):
+        left = seconds - (time.time() - self.player(name)[key])
+        if left > 0:
+            raise ValueError(f"Too soon for {name}: {int(left)} seconds left.")
+
+    def gift(self, args):
+        name, kind = self.target(str(args.get("player", ""))), args.get("kind")
+        if kind not in ("item", "food"):
+            raise ValueError("kind must be item or food.")
+        self.cooldown(name, "gift_at", self.a.gift_cooldown)
+        if kind == "item":
+            item, count = random.choice(ITEMS)
+            self.send(f"give {name} minecraft:{item} {count}")
+            result = f"Gave {name} {count} {item}."
+        else:
+            item = random.choice(FOODS)
+            title = re.sub(r"[\"'\\]", "", clean(args.get("food_name", ""), 40)) or f"{self.a.name}'s treat"
+            label = json.dumps({"text": title, "italic": False}, ensure_ascii=False)
+            tag = f"[minecraft:custom_name='{label}']" if self.a.components else f"{{display:{{Name:'{label}'}}}}"
+            self.send(f"give {name} minecraft:{item}{tag} 1")
+            result = f"Gave {name} '{title}' ({item})."
+        self.player(name)["gift_at"] = time.time()
+        self.save()
+        return result
+
+    def act(self, args):
+        name, action = self.target(str(args.get("player", ""))), args.get("action")
+        if action not in ACTIONS:
+            raise ValueError("Unknown action.")
+        self.cooldown(name, "act_at", 30)
+        for command in ACTIONS[action]:
+            self.send(command.format(p=name))
+        self.player(name)["act_at"] = time.time()
+        self.save()
+        return "Done."
+
+    def feel(self, args):
+        name = self.target(str(args.get("player", "")))
+        try:
+            change = max(-3, min(3, int(args.get("change"))))
+        except (TypeError, ValueError):
+            raise ValueError("change must be an integer.")
+        self.cooldown(name, "felt_at", 60)
+        p = self.player(name)
+        p["affection"] = max(-100, min(100, p["affection"] + change))
+        p["felt_at"] = time.time()
+        self.save()
+        return f"{name}: {p['affection']} ({mood(p['affection'])})"
+
+    def remember(self, args):
+        name = self.target(str(args.get("player", "")))
+        note = clean(args.get("note", ""), 120)
+        if not note:
+            raise ValueError("Empty note.")
+        p = self.player(name)
+        p["notes"] = (p["notes"] + [note])[-12:]
+        self.save()
+        return "Remembered."
+
+
+def serve(bot):
+    out_lock, work = threading.Lock(), threading.Lock()
+
+    def reply(rid, **body):
+        with out_lock:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, **body}, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+    def call(rid, params):
+        name = params.get("name")
+        try:
+            if name not in [t["name"] for t in TOOLS]:
+                raise ValueError("Unknown tool.")
+            with work:
+                out = getattr(bot, name)(params.get("arguments") or {})
+            text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+            reply(rid, result={"content": [{"type": "text", "text": text}]})
+        except (ValueError, OSError) as e:
+            reply(rid, result={"content": [{"type": "text", "text": str(e)}], "isError": True})
+
+    for line in sys.stdin:
+        try:
+            req = json.loads(line)
+            rid, method, params = req.get("id"), req.get("method"), req.get("params") or {}
+        except (ValueError, AttributeError):
+            continue
+        if rid is None:
+            continue
+        if method == "initialize":
+            reply(rid, result={"protocolVersion": params.get("protocolVersion", "2025-06-18"),
+                               "capabilities": {"tools": {}}, "serverInfo": {"name": "rin", "version": "1"}})
+        elif method == "tools/list":
+            reply(rid, result={"tools": TOOLS})
+        elif method == "tools/call":
+            threading.Thread(target=call, args=(rid, params), daemon=True).start()
+        elif method == "ping":
+            reply(rid, result={})
+        else:
+            reply(rid, error={"code": -32601, "message": "method not supported"})
+
+
+def options(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--server", required=True, help="folder holding console.log and console.fifo")
+    p.add_argument("--state", required=True, help="folder for the character's memory")
+    p.add_argument("--name", default="Rin")
+    p.add_argument("--wait", type=int, default=3000, help="max seconds per wait_events call")
+    p.add_argument("--idle", type=int, default=900, help="quiet seconds before a 'quiet' event, 0 = never")
+    p.add_argument("--per-minute", type=int, default=10)
+    p.add_argument("--gift-cooldown", type=int, default=600)
+    p.add_argument("--components", action="store_true", help="give syntax of Minecraft 1.20.5+")
+    return p.parse_args(argv)
+
+
+if __name__ == "__main__":
+    serve(Bot(options()))
