@@ -14,9 +14,10 @@ class Tests(unittest.TestCase):
         self.log = os.path.join(d, "console.log")
         with open(self.log, "w") as f:
             f.write(P + "An joined the game\n" + P + "<An> rin old message\n")
-        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0"]))
+        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0"]))
         self.sent = []
         self.bot.send = self.sent.append
+        self.bot.state["announced_at"] = float("inf")
 
     def write(self, *lines):
         with open(self.log, "a") as f:
@@ -37,6 +38,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertTrue(self.sent[0].startswith("tellraw @a "))
         self.assertNotIn("\n", self.sent[0])
+
+    def test_usage_is_announced_once(self):
+        self.bot.state["announced_at"] = 0
+        self.write()
+        self.assertTrue(self.sent and all(c.startswith("tellraw @a ") for c in self.sent))
+        self.sent.clear()
+        self.write("Bob joined the game")
+        self.assertTrue(self.sent and all(c.startswith("tellraw Bob ") for c in self.sent))
+        self.sent.clear()
+        self.write("Bob left the game", "Bob joined the game")
+        self.assertEqual(self.sent, [])
 
     def test_refusal_stays_in_character(self):
         for text in ("Xin lỗi, tôi không thể hỗ trợ yêu cầu này.", "I'm sorry, I can't help with that."):

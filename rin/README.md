@@ -15,6 +15,7 @@ Add `--components` for Minecraft 1.20.5+.
 ## What she does
 - Replies when her name is mentioned, whispers, greets, reacts to deaths and advancements,
   starts a chat when it has been quiet.
+- Tells players how to use her: once when she starts, and once to each newcomer.
 - Keeps an affection score and notes per player.
 - Gives random ordinary items or named food; shows hearts, sounds and small buffs.
 

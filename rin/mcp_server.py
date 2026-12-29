@@ -56,6 +56,9 @@ HUFFS = [
     "M-mình không làm đâu! Không phải vì lo cho bạn đâu đấy!",
 ]
 
+HELP = ["Muốn nói chuyện thì nhắn có chữ \"{name}\", ví dụ: {name} ơi.",
+        "Xin quà cũng được... nhưng cho hay không là tuỳ mình đấy!"]
+
 
 def schema(required=(), **props):
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
@@ -171,10 +174,35 @@ class Bot:
             return {"type": "death", "player": m[1], "text": clean(m[2], 150)}
         return None
 
+    def explain(self, to="@a"):
+        """Tell players how to talk to her; written here so it is always accurate."""
+        for line in HELP:
+            msg = [{"text": f"<{self.a.name}> ", "color": "light_purple"},
+                   {"text": line.format(name=self.a.name.lower()), "color": "yellow"}]
+            self.send(f"tellraw {to} " + json.dumps(msg, ensure_ascii=False))
+
+    def announce(self, events):
+        """Everyone hears it when she starts (at most every 6 hours); newcomers once when they join."""
+        now = time.time()
+        if self.online and now - self.state.get("announced_at", 0) > 6 * 3600:
+            self.explain()
+            self.state["announced_at"] = now
+            for name in self.online:
+                self.player(name)["helped"] = True
+        for e in events:
+            if e["type"] == "join" and not self.player(e["player"]).get("helped"):
+                time.sleep(self.a.join_delay)  # the client is still loading
+                self.explain(e["player"])
+                self.player(e["player"])["helped"] = True
+
     def wait_events(self, _):
         end = time.time() + self.a.wait
         while True:
             found = [e for e in map(self.parse, self.lines()) if e]
+            try:
+                self.announce(found)
+            except ValueError:  # server is off
+                pass
             now = time.time()
             if not found and self.online and self.a.idle and now - self.last_event > self.a.idle:
                 found = [{"type": "quiet", "player": random.choice(sorted(self.online))}]
@@ -343,6 +371,7 @@ def options(argv=None):
     p.add_argument("--idle", type=int, default=900, help="quiet seconds before a 'quiet' event, 0 = never")
     p.add_argument("--per-minute", type=int, default=10)
     p.add_argument("--gift-cooldown", type=int, default=600)
+    p.add_argument("--join-delay", type=float, default=5, help="seconds before explaining to a newcomer")
     p.add_argument("--components", action="store_true", help="give syntax of Minecraft 1.20.5+")
     return p.parse_args(argv)
 
