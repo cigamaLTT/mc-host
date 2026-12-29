@@ -553,6 +553,7 @@ class Bot:
         if pos:
             area = files.near_place(self.known_places(name), out.get("dimension", "overworld"), pos[0], pos[2])
             out["area"] = area or "somewhere they have no landmark for yet"
+            out["exact_only_if_asked"] = "x={} y={} z={}".format(*map(round, pos[:3]))
         for slot, piece in ((103, "head"), (102, "chest"), (101, "legs"), (100, "feet")):
             worn = self.item(name, f"Inventory[{{Slot:{slot}b}}]")
             out["wearing_" + piece] = worn or "nothing"
@@ -601,7 +602,7 @@ class Bot:
         mine = found[1].strip('"').split(":")[-1] if found else "overworld"
         theirs = {"DIM-1": "the_nether", "DIM1": "the_end"}.get(dimension, dimension).replace("\\", "/")
         theirs = theirs.split("/")[-1].split(":")[-1]
-        out = {}
+        out = {"exact_only_if_asked": f"x={round(x)} y={round(y)} z={round(z)}"}
         area = files.near_place(self.known_places(player), theirs, x, z)
         if area:
             out["area"] = area

@@ -171,6 +171,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(w.near_place([("Okeke", "minecraft:overworld", 0, 0)], '"minecraft:overworld"', 0, -500),
                          "a long walk north of Okeke")
 
+    def test_exact_position_is_there_when_asked(self):
+        self.bot.numbers = lambda player, key: [1.4, 64.0, -7.6] if key == "Pos" else []
+        self.bot.ask = lambda command, who: None
+        self.bot.known_places = lambda player: []
+        out = self.bot.relative("An", 10, 70, 20, "overworld")
+        self.assertEqual(out["exact_only_if_asked"], "x=10 y=70 z=20")
+
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):
             with self.assertRaises(ValueError):
