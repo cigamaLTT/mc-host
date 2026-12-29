@@ -162,6 +162,15 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.bot.read_file({"path": path})
 
+    def test_directions_are_relative(self):
+        w = m.files
+        self.assertEqual(w.compass(0, -10), "north")
+        self.assertEqual(w.compass(10, 0), "east")
+        self.assertEqual(w.side(0, 0, 10), "ahead of them")    # facing south
+        self.assertEqual(w.side(0, -10, 0), "to their right")  # west
+        self.assertEqual(w.near_place([("Okeke", "minecraft:overworld", 0, 0)], '"minecraft:overworld"', 0, -500),
+                         "a long walk north of Okeke")
+
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):
             with self.assertRaises(ValueError):

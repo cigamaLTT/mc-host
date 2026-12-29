@@ -211,3 +211,80 @@ def read_file(root, path, member="", pattern="", offset=0):
     part = text[offset:offset + 6000]
     more = f"\n... more, call again with offset={offset + 6000}" if len(text) > offset + 6000 else ""
     return part + more if part else "(nothing)"
+
+
+def _boxes(node):
+    """Every {position: {x, z ranges}, dimension} inside an advancement's criteria."""
+    if isinstance(node, dict):
+        pos = node.get("position")
+        if isinstance(pos, dict) and all(isinstance(pos.get(k), dict) for k in "xz"):
+            yield node.get("dimension", "minecraft:overworld"), pos
+        for v in node.values():
+            yield from _boxes(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _boxes(v)
+
+
+def landmarks(world):
+    """advancement id -> (name, dimension, x, z) for places the datapacks detect by position."""
+    found = {}
+    for pack in glob.glob(os.path.join(world, "datapacks", "*.zip")):
+        try:
+            with zipfile.ZipFile(pack) as z:
+                for entry in z.namelist():
+                    m = re.search(r"data/([^/]+)/advancements/(.+)\.json$", entry)
+                    if not m:
+                        continue
+                    try:
+                        data = json.loads(z.read(entry))
+                        dim, pos = next(_boxes(data["criteria"]))
+                        show = data["display"]
+                        text = show.get("description", "")
+                        text = text.get("text", "") if isinstance(text, dict) else str(text)
+                        title = show["title"]
+                        title = title.get("text", "") if isinstance(title, dict) else str(title)
+                        name = text.split("Discovered ", 1)[1].strip(" .") if "Discovered " in text else title
+                        x, ze = ((pos[k].get("min", 0) + pos[k].get("max", 0)) / 2 for k in "xz")
+                        found[f"{m[1]}:{m[2]}"] = (name, dim, x, ze)
+                    except (ValueError, KeyError, StopIteration, TypeError, AttributeError):
+                        continue
+        except (OSError, zipfile.BadZipFile):
+            continue
+    return found
+
+
+def compass(dx, dz):
+    """Direction of an offset; north is -z."""
+    names = ["north", "north east", "east", "south east", "south", "south west", "west", "north west"]
+    return names[round(math.degrees(math.atan2(dx, -dz)) / 45) % 8]
+
+
+def how_far(blocks):
+    for limit, words in ((16, "right here"), (80, "very close"), (300, "a short walk"), (1000, "a long walk"),
+                         (3000, "far away")):
+        if blocks < limit:
+            return words
+    return "very far, across the land"
+
+
+def side(yaw, dx, dz):
+    """Where an offset lies for someone facing yaw (0 = south, 90 = west)."""
+    turn = (math.degrees(math.atan2(-dx, dz)) - yaw + 180) % 360 - 180
+    if abs(turn) <= 45:
+        return "ahead of them"
+    if abs(turn) >= 135:
+        return "behind them"
+    return "to their right" if turn > 0 else "to their left"
+
+
+def near_place(places, dimension, x, z):
+    """'a short walk north of X' using the closest known landmark, or None."""
+    here = [(math.hypot(x - px, z - pz), name, px, pz) for name, dim, px, pz in places
+            if dim.split(":")[-1] == dimension.strip('"').split(":")[-1]]
+    if not here:
+        return None
+    d, name, px, pz = min(here)
+    if d < 80:
+        return f"at {name}"
+    return f"{how_far(d)} {compass(x - px, z - pz)} of {name}"

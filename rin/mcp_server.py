@@ -545,10 +545,14 @@ class Bot:
         out = {"server": self.properties(),
                "mods": sorted(os.path.basename(p)[:-4] for p in glob.glob(os.path.join(self.a.server, "mods", "*.jar")))}
         for key, path in (("health", "Health"), ("food", "foodLevel"), ("xp_level", "XpLevel"),
-                          ("position", "Pos"), ("dimension", "Dimension"), ("holding", "SelectedItem.id")):
+                          ("dimension", "Dimension"), ("holding", "SelectedItem.id")):
             found = self.ask(f"data get entity {name} {path}", name)
             if found:
                 out[key] = clean(found[1], 80)
+        pos = self.numbers(name, "Pos")
+        if pos:
+            area = files.near_place(self.known_places(name), out.get("dimension", "overworld"), pos[0], pos[2])
+            out["area"] = area or "somewhere they have no landmark for yet"
         for slot, piece in ((103, "head"), (102, "chest"), (101, "legs"), (100, "feet")):
             worn = self.item(name, f"Inventory[{{Slot:{slot}b}}]")
             out["wearing_" + piece] = worn or "nothing"
@@ -572,6 +576,47 @@ class Bot:
                 pass
             text += f" ({raw})"
         return clean(text, 100)
+
+    def known_places(self, player):
+        """Landmarks this player has already discovered, so naming them spoils nothing."""
+        try:
+            with open(os.path.join(self.a.server, "usercache.json"), encoding="utf-8") as fh:
+                uuid = next(u["uuid"] for u in json.load(fh) if u["name"] == player)
+            if not re.fullmatch(r"[0-9a-f-]{36}", uuid):
+                return []
+            with open(os.path.join(self.world_dir(), "advancements", uuid + ".json"), encoding="utf-8") as fh:
+                done = {k for k, v in json.load(fh).items() if isinstance(v, dict) and v.get("done")}
+            return [v for k, v in files.landmarks(self.world_dir()).items() if k in done]
+        except (OSError, ValueError, StopIteration, KeyError):
+            return []
+
+    def numbers(self, player, key):
+        found = self.ask(f"data get entity {player} {key}", player)
+        return [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", found[1])] if found else []
+
+    def relative(self, player, x, y, z, dimension):
+        """Say where a point is the way a friend would: no coordinates."""
+        here = self.numbers(player, "Pos")
+        found = self.ask(f"data get entity {player} Dimension", player)
+        mine = found[1].strip('"').split(":")[-1] if found else "overworld"
+        theirs = {"DIM-1": "the_nether", "DIM1": "the_end"}.get(dimension, dimension).replace("\\", "/")
+        theirs = theirs.split("/")[-1].split(":")[-1]
+        out = {}
+        area = files.near_place(self.known_places(player), theirs, x, z)
+        if area:
+            out["area"] = area
+        if theirs != mine:
+            out["from_player"] = f"in another world ({theirs.replace('_', ' ')})"
+        elif here:
+            dx, dz = x - here[0], z - here[2]
+            text = f"{files.how_far((dx * dx + dz * dz) ** 0.5)}, to the {files.compass(dx, dz)}"
+            yaw = self.numbers(player, "Rotation")
+            if yaw:
+                text += f", {files.side(yaw[0], dx, dz)}"
+            if abs(y - here[1]) > 20:
+                text += ", much higher up" if y > here[1] else ", much lower down"
+            out["from_player"] = text
+        return out
 
     def world_dir(self):
         return files.inside(self.a.server, self.properties().get("level-name") or "world")
@@ -601,8 +646,12 @@ class Bot:
         areas = files.terrain(self.world_dir(), dim[1] if dim else "minecraft:overworld", x, z)
         if not areas:
             raise ValueError("No saved land here yet.")
-        seen = {"player_at": [round(x), round(y), round(z)], "height_is": "[lowest, average, highest]",
-                "areas": areas}
+        for info in areas.values():
+            rise = info.pop("height")[1] - y
+            info["ground"] = ("much higher" if rise > 20 else "higher" if rise > 6 else
+                              "much lower" if rise < -20 else "lower" if rise < -6 else "about level")
+        seen = {"around_the_player": areas,
+                "area": files.near_place(self.known_places(name), dim[1] if dim else "overworld", x, z)}
         question = clean(args.get("question", ""), 300)
         if not question or not self.a.recall_command or (self.job and self.job.is_alive()):
             return seen
@@ -616,19 +665,20 @@ class Bot:
         wanted = re.sub(r'["\\\[\]{}]', "", clean(args.get("name", ""), 40))
         if not wanted:
             raise ValueError("Which name?")
-        here = self.ask(f"data get entity {player} Pos", player)
-        there = self.ask(f'data get entity @e[type=!minecraft:player,name="{wanted}",limit=1] Pos', r"[^<\[].{0,60}?")
-        if not there:
-            saved = files.find_saved(self.world_dir(), wanted)
-            if saved:
-                return {"name": wanted, "not_loaded_last_saved": saved}
+        there = self.ask(f'data get entity @e[type=!minecraft:player,name="{wanted}",limit=1] Pos',
+                         r"[^<\[].{0,60}?")
+        if there:
+            x, y, z = (float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", there[1])[:3])
+            dim = self.ask(f'data get entity @e[type=!minecraft:player,name="{wanted}",limit=1] Dimension',
+                           r"[^<\[].{0,60}?")
+            dimension = dim[1].strip('"') if dim else "overworld"
+            return {"name": wanted, **self.relative(player, x, y, z, dimension)}
+        saved = files.find_saved(self.world_dir(), wanted)
+        if not saved:
             return f"Nothing called {wanted} is loaded or saved."
-        x, y, z = (round(float(n)) for n in re.findall(r"-?\d+(?:\.\d+)?", there[1])[:3])
-        out = {"name": wanted, "x": x, "y": y, "z": z}
-        if here:
-            px, _, pz = (float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", here[1])[:3])
-            out["blocks_from_player"] = round(((x - px) ** 2 + (z - pz) ** 2) ** 0.5)
-        return out
+        return {"name": wanted, "as_last_saved": [
+            {"kind": str(e["type"]).split(":")[-1], **self.relative(player, e["x"], e["y"], e["z"], e["dimension"])}
+            for e in saved[:3]]}
 
     def next_steps(self, args):
         name = self.target(str(args.get("player", "")))
