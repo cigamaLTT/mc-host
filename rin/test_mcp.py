@@ -15,7 +15,7 @@ class Tests(unittest.TestCase):
         self.log = os.path.join(d, "console.log")
         with open(self.log, "w") as f:
             f.write(P + "An joined the game\n" + P + "<An> rin old message\n")
-        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0"]))
+        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0"]))
         self.sent = []
         self.bot.send = self.sent.append
         self.bot.state["announced_at"] = float("inf")

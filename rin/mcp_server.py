@@ -235,6 +235,7 @@ class Bot:
         self.asked = set()    # who spoke to her in the latest events
         self.first = True
         self.last_event = time.time()
+        self.extra = random.uniform(0, a.jitter)  # so she is not on a clock
 
     def player(self, name):
         p = self.state["players"].setdefault(name, {})
@@ -365,7 +366,7 @@ class Bot:
                 continue
             doing = self.probe(name)
             self.probed[name] = (now, doing)
-            if silent >= self.a.neglect:
+            if silent >= self.a.neglect + self.extra:
                 self.since[name] = now  # one sulk per stretch of silence
                 return [{"type": "neglected", "player": name, "minutes": int(silent // 60),
                          "doing": doing, "for_a_while": bool(doing) and doing == before}]
@@ -390,13 +391,14 @@ class Bot:
                     found = self.neglected()
                 except ValueError:  # server is off
                     pass
-            if not found and self.online and self.a.idle and now - self.last_event > self.a.idle:
+            if not found and self.online and self.a.idle and now - self.last_event > self.a.idle + self.extra:
                 found = [{"type": "quiet", "player": random.choice(sorted(self.online))}]
             if found or now >= end:
                 break
             time.sleep(1)
         if found:
             self.last_event = time.time()
+            self.extra = random.uniform(0, self.a.jitter)
         found = found[-20:]
         asked = {e["player"] for e in found if e.get("to_you")}
         self.asked = asked or self.asked
@@ -827,6 +829,7 @@ def options(argv=None):
     p.add_argument("--wait", type=int, default=3000, help="max seconds per wait_events call")
     p.add_argument("--idle", type=int, default=180, help="quiet seconds before a 'quiet' event, 0 = never")
     p.add_argument("--neglect", type=int, default=180, help="seconds ignored before she sulks, 0 = never")
+    p.add_argument("--jitter", type=float, default=60, help="random extra seconds on --idle and --neglect")
     p.add_argument("--probe-every", type=int, default=90, help="seconds between looks at what a player does")
     p.add_argument("--probe-delay", type=float, default=1.0, help="seconds to wait for each answer")
     p.add_argument("--follow-up", type=int, default=90,
