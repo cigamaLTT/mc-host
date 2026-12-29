@@ -15,7 +15,7 @@ class Tests(unittest.TestCase):
         self.log = os.path.join(d, "console.log")
         with open(self.log, "w") as f:
             f.write(P + "An joined the game\n" + P + "<An> rin old message\n")
-        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0"]))
+        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0"]))
         self.sent = []
         self.bot.send = self.sent.append
         self.bot.state["announced_at"] = float("inf")
@@ -187,6 +187,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(seen, [1, 2, 3])
         self.write("<An> rin ơi")
         self.assertNotIn("An", self.bot.ignored)
+
+    def test_notices_fire_once_and_does_not_repeat_herself(self):
+        self.bot.a.fire_every = 0.001
+        self.bot.ask = lambda command, who: ("An", "6.0f") if "Fire" in command else None
+        self.assertEqual(self.write()[0]["type"], "danger")
+        self.assertEqual(self.write(), [])
+        self.bot.say({"text": "coi chừng"})
+        with self.assertRaises(ValueError):
+            self.bot.say({"text": "coi chừng"})
 
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):

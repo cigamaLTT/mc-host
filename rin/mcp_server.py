@@ -82,6 +82,8 @@ NEARBY = ("execute at {p} run data get entity "
           "@e[type=!minecraft:player,type=!minecraft:armor_stand,nbt={{DeathTime:0s}},distance=..5,"
           "sort=nearest,limit=1] Pos")
 HOLDING = "data get entity {p} SelectedItem.id"
+# Fire is -20 when not burning, so this stays silent in the console unless the player is on fire.
+BURNING = "execute as {p} unless entity @s[nbt={{Fire:-20s}}] run data get entity @s Health"
 
 def schema(required=(), **props):
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
@@ -225,6 +227,8 @@ class Bot:
         self.since = {}     # player -> last time they talked to her (or came online)
         self.probed = {}    # player -> (time, what they were doing)
         self.ignored = {}   # player -> sulks in a row that got no answer
+        self.fire_check = 0
+        self.burnt = {}     # player -> last time she was told they were on fire
         self.offset = 0
         self.online = set()
         for line in self.lines():  # learn who is online, ignore old chat
@@ -353,6 +357,21 @@ class Bot:
         found = self.ask(HOLDING.format(p=name), name)
         return f"holding {short(found[1])}" if found else None
 
+    def danger(self):
+        """Burning leaves nothing in the log, so look for it."""
+        now = time.time()
+        if not self.a.fire_every or now - self.fire_check < self.a.fire_every:
+            return []
+        self.fire_check = now
+        for name in sorted(self.online):
+            if now - self.burnt.get(name, 0) < 120:
+                continue
+            found = self.ask(BURNING.format(p=name), name)
+            if found:
+                self.burnt[name] = now
+                return [{"type": "danger", "player": name, "text": "on fire right now", "health": found[1]}]
+        return []
+
     def neglected(self):
         """A player who has ignored her for a long time while doing the same thing."""
         now = time.time()
@@ -398,7 +417,7 @@ class Bot:
             now = time.time()
             if not found:
                 try:
-                    found = self.neglected()
+                    found = self.danger() or self.neglected()
                 except ValueError:  # server is off
                     pass
             if not found and self.chatty() and self.a.idle and now - self.last_event > self.a.idle + self.extra:
@@ -431,7 +450,7 @@ class Bot:
             out["memories"] = self.state["events"][-15:]
             self.first = False
         self.state["history"] += [e for e in found if e["type"] == "chat"]
-        self.owed = min(3, self.owed + sum(bool(e.get("to_you")) or e["type"] == "recall" for e in found))
+        self.owed = min(3, self.owed + sum(bool(e.get("to_you")) or e["type"] in ("recall", "danger") for e in found))
         self.save()
         return out
 
@@ -464,6 +483,9 @@ class Bot:
         text = clean(args.get("text", ""), 120)
         if not text:
             raise ValueError("Empty line.")
+        mine = [h["text"] for h in self.state["history"] if h["player"] == self.a.name]
+        if text in mine[-8:]:
+            raise ValueError("You said exactly that recently. Say something else or stay quiet.")
         if REFUSAL.search(text):
             text = random.choice(HUFFS)
         to = self.target(str(args["to"])) if args.get("to") else "@a"
@@ -842,6 +864,7 @@ def options(argv=None):
     p.add_argument("--idle", type=int, default=180, help="quiet seconds before a 'quiet' event, 0 = never")
     p.add_argument("--neglect", type=int, default=180, help="seconds ignored before she sulks, 0 = never")
     p.add_argument("--jitter", type=float, default=60, help="random extra seconds on --idle and --neglect")
+    p.add_argument("--fire-every", type=float, default=8, help="seconds between fire checks, 0 = never")
     p.add_argument("--probe-every", type=int, default=90, help="seconds between looks at what a player does")
     p.add_argument("--probe-delay", type=float, default=1.0, help="seconds to wait for each answer")
     p.add_argument("--follow-up", type=int, default=90,

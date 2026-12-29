@@ -18,6 +18,7 @@ Add `--components` for Minecraft 1.20.5+.
 - Tells players how to use her: once when she starts, and once to each newcomer.
 - Sulks when ignored for a long time, and gets jealous of whatever creature is next to you or under you, or what
   is in your hand (read-only `data get` checks; tune with `--neglect`, `--probe-every`).
+- Cries out when a player is on fire (the log does not say so; a silent check every 8 s).
 - Gets sulkier each time she is ignored, and stops after the third until you speak.
 - Notices when you have not talked to her for days.
 - Hands every other game message about a player to the model, and keeps her brief.
