@@ -825,9 +825,9 @@ def options(argv=None):
     p.add_argument("--state", required=True, help="folder for the character's memory")
     p.add_argument("--name", default="Rin")
     p.add_argument("--wait", type=int, default=3000, help="max seconds per wait_events call")
-    p.add_argument("--idle", type=int, default=900, help="quiet seconds before a 'quiet' event, 0 = never")
-    p.add_argument("--neglect", type=int, default=1200, help="seconds ignored before she sulks, 0 = never")
-    p.add_argument("--probe-every", type=int, default=240, help="seconds between looks at what a player does")
+    p.add_argument("--idle", type=int, default=180, help="quiet seconds before a 'quiet' event, 0 = never")
+    p.add_argument("--neglect", type=int, default=180, help="seconds ignored before she sulks, 0 = never")
+    p.add_argument("--probe-every", type=int, default=90, help="seconds between looks at what a player does")
     p.add_argument("--probe-delay", type=float, default=1.0, help="seconds to wait for each answer")
     p.add_argument("--follow-up", type=int, default=90,
                    help="seconds after an answer in which that player need not say her name")
