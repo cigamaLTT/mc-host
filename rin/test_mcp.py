@@ -19,7 +19,8 @@ class Tests(unittest.TestCase):
         self.log = os.path.join(d, "console.log")
         with open(self.log, "w") as f:
             f.write(P + "An joined the game\n" + P + "<An> rin old message\n")
-        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0", "--line-delay", "0", "--vitals-every", "0", "--inventory-every", "0"]))
+        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0", "--line-delay", "0", "--vitals-every", "0", "--inventory-every", "0", "--fun-every", "0",
+                                 "--gift-every", "0"]))
         self.sent = []
         self.bot.send = self.sent.append
         self.bot.state["announced_at"] = float("inf")
@@ -267,6 +268,67 @@ class Tests(unittest.TestCase):
         self.bot.inventory()
         self.assertEqual(self.bot.doings["An"],
                          {"got": ["diamond x3"], "no_longer_has": ["netherite sword (Calamity)"]})
+
+    def test_gift_is_announced_to_everyone(self):
+        self.bot.gift({"player": "An", "kind": "item"})
+        self.assertTrue(self.sent[0].startswith("give An "))
+        self.assertTrue(self.sent[1].startswith("tellraw @a ") and "Tặng An: " in self.sent[1])
+        self.assertTrue(all(i in m.VI for i in [*m.FOODS, *(x for x, _ in m.ITEMS)]))
+
+    def test_gift_idea_comes_by_itself(self):
+        self.bot.a.gift_every = 100
+        self.bot.treats()
+        self.bot.gift_due["An"] = 0
+        self.assertEqual(self.write()[0]["type"], "gift_idea")
+
+    def test_quiz(self):
+        self.bot.state["fun"]["quiz"] = [{"question": "Con gì nổ?", "answer": "Creeper"}]
+        self.assertEqual(self.bot.fun({"kind": "quiz"})["answer"], "Creeper")
+        with self.assertRaises(ValueError):
+            self.bot.quiz_winner({"player": "An"})  # has not answered
+        self.assertTrue(self.write("<An> creeper")[0]["to_you"])
+        self.bot.quiz_winner({"player": "An"})
+        self.assertIsNone(self.bot.quiz)
+        self.bot.quiz = {"question": "q", "answer": "a", "until": 0, "players": set()}
+        self.assertEqual(self.write()[0]["type"], "quiz_over")
+
+    def test_collection_is_gathered_by_the_helper(self):
+        script = os.path.join(self.bot.a.server, "helper.sh")
+        with open(script, "w") as f:
+            f.write("cat >/dev/null; echo 'Đây: {\"joke\": [\"a\", 5], \"fact\": [\"b\"], \"quiz\": [{\"question\": \"c\"}]}'")
+        self.bot.a.research_command = "sh " + script
+        with self.assertRaises(ValueError):
+            self.bot.fun({"kind": "joke"})
+        self.bot.gather_job.join()
+        self.assertEqual(self.bot.state["fun"], {"joke": ["a"], "fact": ["b"], "quiz": []})
+        self.assertEqual(self.bot.fun({"kind": "joke"}), {"text": "a"})
+
+    def test_cause_of_damage(self):
+        self.bot.a.vitals_every, self.bot.a.activity_every = 0.001, 0
+        values, stamp = {"rin_hp": 20, "rin_fall": 500}, [40]
+
+        def game(command):
+            obj, out = command.split()[-1], None
+            if command.endswith("HurtByTimestamp"):
+                out = f"An has the following entity data: {stamp[0]}"
+            elif obj in values and f"matches {values[obj]} " not in command and "scoreboard players" in command:
+                out = f"An has {values[obj]} [{obj}]"
+            if out:
+                with open(self.log, "a") as f:
+                    f.write(P + out + "\n")
+        self.bot.send = game
+
+        def after(**new):
+            values.update(new)
+            time.sleep(0.01)
+            return self.bot.vitals()[0]["cause"]
+        self.assertEqual(self.bot.vitals(), [])
+        self.assertEqual(after(rin_hp=18, rin_fall=900), ["fell"])
+        self.assertEqual(after(rin_hp=16), ["unknown"])
+        stamp[0] = 700
+        self.assertEqual(after(rin_hp=14), ["attacked by a mob or player"])
+        stamp[0] = 801  # only the game forgetting the attacker
+        self.assertEqual(after(rin_hp=12), ["unknown"])
 
     def test_xp(self):
         self.assertEqual(m.xp_total(33) - m.xp_total(29), 470)
