@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+import zipfile
 
 import mcp_server as m
 
@@ -248,6 +249,18 @@ class Tests(unittest.TestCase):
         self.bot.inventory()
         self.assertEqual(self.bot.doings["An"],
                          {"got": ["diamond x3"], "no_longer_has": ["netherite sword (Calamity)"]})
+
+    def test_research_reads_map_data(self):
+        packs = os.path.join(self.bot.a.server, "world", "datapacks")
+        os.makedirs(packs)
+        with zipfile.ZipFile(os.path.join(packs, "p.zip"), "w") as z:
+            z.writestr("data/x/functions/a.mcfunction", "say Arkangel lab\nsay other")
+        self.bot.a.research_command = "cat"
+        self.bot.research({"player": "An", "question": "có gì", "keywords": "arkangel"})
+        self.bot.job.join()
+        answer = self.write()[0]["answer"]
+        self.assertIn("Arkangel lab", answer)
+        self.assertNotIn("say other", answer)
 
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):

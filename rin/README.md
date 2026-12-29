@@ -22,6 +22,7 @@ Add `--components` for Minecraft 1.20.5+.
 - Follows what happens to players (damage, eating, levels, kills, fishing, sleep) through scoreboard
   objectives named `rin_*`; remove them with `scoreboard objectives remove rin_hp` and so on.
 - Notices new and used-up items (`--inventory-every`, 20 s; each look puts a long line in the console).
+- Looks up places and lore (`research`), with a helper model if you pass `--research-command`.
 - Reads MC Host's journal (mined, killed, crafted, distance, damage) when there is one.
 - Gets sulkier each time she is ignored, and stops after the third until you speak.
 - Notices when you have not talked to her for days.

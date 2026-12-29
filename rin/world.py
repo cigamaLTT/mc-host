@@ -288,3 +288,28 @@ def near_place(places, dimension, x, z):
     if d < 80:
         return f"at {name}"
     return f"{how_far(d)} {compass(x - px, z - pz)} of {name}"
+
+
+def search_data(world, keywords, limit=12000):
+    """Lines of the map's own datapacks (books, advancements, scripts) that mention a keyword."""
+    words = [w.casefold() for w in keywords.split() if len(w) > 2]
+    found, size = [], 0
+    for pack in sorted(glob.glob(os.path.join(world, "datapacks", "*.zip"))):
+        try:
+            with zipfile.ZipFile(pack) as z:
+                for entry in z.namelist():
+                    if not entry.endswith((".json", ".mcfunction", ".txt")):
+                        continue
+                    for line in z.read(entry).decode("utf-8", "replace").splitlines():
+                        low = line.casefold()
+                        at = next((low.find(w) for w in words if w in low), -1)
+                        if at < 0:
+                            continue
+                        piece = f"{entry}: {line[max(0, at - 150):at + 350].strip()}"
+                        found.append(piece)
+                        size += len(piece)
+                        if size >= limit:
+                            return found
+        except (OSError, zipfile.BadZipFile):
+            continue
+    return found
