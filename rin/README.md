@@ -16,7 +16,7 @@ Add `--components` for Minecraft 1.20.5+.
 - Replies when her name is mentioned, whispers, greets, reacts to deaths and advancements,
   starts a chat when it has been quiet.
 - Tells players how to use her: once when she starts, and once to each newcomer.
-- Sulks when ignored for a long time, and gets jealous of horses, villagers, cats, dogs or whatever
+- Sulks when ignored for a long time, and gets jealous of whatever creature is next to you or under you, or what
   is in your hand (read-only `data get` checks; tune with `--neglect`, `--probe-every`).
 - Notices when you have not talked to her for days.
 - Keeps an affection score and notes per player.

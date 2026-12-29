@@ -64,14 +64,13 @@ HUFFS = [
 HELP = ["Muốn nói chuyện thì nhắn có chữ \"{name}\", ví dụ: {name} ơi.",
         "Xin quà cũng được... nhưng cho hay không là tuỳ mình đấy!"]
 
-# Read-only questions about what a player is up to: (what it means, command). They run as the player,
-# so an answer line always starts with that player's name; no answer means no.
-NEAR = "execute as {p} at @s if entity @e[type=minecraft:%s,distance=..5] run data get entity @s Pos"
-PROBES = [("riding", "data get entity {p} RootVehicle.Entity.id"),
-          ("hanging around a villager", NEAR % "villager"), ("fussing over a horse", NEAR % "horse"),
-          ("playing with a cat", NEAR % "cat"), ("playing with a dog", NEAR % "wolf"),
-          ("holding", "data get entity {p} SelectedItem.id")]
-
+# Read-only questions about what a player is up to. DeathTime only exists on living things, so this
+# finds the nearest creature of any kind, modded ones included; the answer line starts with its name.
+RIDING = "data get entity {p} RootVehicle.Entity.id"
+NEARBY = ("execute at {p} run data get entity "
+          "@e[type=!minecraft:player,type=!minecraft:armor_stand,nbt={{DeathTime:0s}},distance=..5,"
+          "sort=nearest,limit=1] Pos")
+HOLDING = "data get entity {p} SelectedItem.id"
 
 def schema(required=(), **props):
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
@@ -235,26 +234,35 @@ class Bot:
                 self.explain(e["player"])
                 self.player(e["player"])["helped"] = True
 
+    def ask(self, command, who):
+        """Run a probe and return (name, data) from its answer line, or None."""
+        answer = re.compile(PREFIX + "(" + who + r") has the following entity data: (.*)$")
+        self.send(command)
+        time.sleep(self.a.probe_delay)
+        found = None
+        for line in self.lines():
+            m = answer.match(line)
+            if m:
+                found = m[1], m[2]
+            else:
+                event = self.parse(line)
+                if event:
+                    self.backlog.append(event)
+        return found
+
     def probe(self, name):
         """What is this player doing right now? None if nothing notable."""
-        answer = re.compile(PREFIX + name + r" has the following entity data: (.*)$")
-        for label, command in PROBES:
-            self.send(command.format(p=name))
-            time.sleep(self.a.probe_delay)
-            data = None
-            for line in self.lines():
-                m = answer.match(line)
-                if m:
-                    data = m[1]
-                else:
-                    event = self.parse(line)
-                    if event:
-                        self.backlog.append(event)
-            if data:
-                if label in ("riding", "holding"):
-                    return f"{label} {data.strip(chr(34)).split(':')[-1].replace('_', ' ')}"
-                return label
-        return None
+        def short(data):
+            return clean(data.strip('"').split(":")[-1].replace("_", " "), 40)
+
+        found = self.ask(RIDING.format(p=name), name)
+        if found:
+            return f"riding {short(found[1])}"
+        found = self.ask(NEARBY.format(p=name), r"[^<\[].{0,60}?")
+        if found:
+            return f"hanging around {clean(found[0], 40)}"
+        found = self.ask(HOLDING.format(p=name), name)
+        return f"holding {short(found[1])}" if found else None
 
     def neglected(self):
         """A player who has ignored her for a long time while doing the same thing."""

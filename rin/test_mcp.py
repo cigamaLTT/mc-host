@@ -72,18 +72,18 @@ class Tests(unittest.TestCase):
         self.bot.job.join()
         self.assertIn("nhà đâu", self.write()[0]["answer"])
 
-    def test_jealous_of_a_horse(self):
+    def test_jealous_of_any_creature(self):
         def answer(command):
-            if "type=minecraft:horse" in command:
+            if "sort=nearest" in command:
                 with open(self.log, "a") as f:
-                    f.write(P + "An has the following entity data: [1.0d, 2.0d, 3.0d]\n" + P + "<An> rin\n")
+                    f.write(P + "Pig has the following entity data: [1.0d, 2.0d, 3.0d]\n" + P + "<An> rin\n")
         self.bot.send = answer
-        self.assertEqual(self.bot.probe("An"), "fussing over a horse")
+        self.assertEqual(self.bot.probe("An"), "hanging around Pig")
         self.assertEqual([e["type"] for e in self.bot.backlog], ["chat"])  # nothing lost while looking
         self.bot.backlog = []
         self.bot.since["An"] = 0
         event = self.write()
-        self.assertTrue(any(e["type"] == "neglected" and e["doing"] == "fussing over a horse" for e in event)
+        self.assertTrue(any(e["type"] == "neglected" and e["doing"] == "hanging around Pig" for e in event)
                         or event[0]["type"] == "chat")
 
     def test_neglected_once(self):
