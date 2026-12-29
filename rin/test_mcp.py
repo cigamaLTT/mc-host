@@ -28,10 +28,11 @@ class Tests(unittest.TestCase):
     def test_events(self):
         events = self.write("[Not Secure] <An> Rin ơi", "<An> no mention", "An was slain by Zombie",
                             "An has made the advancement [Stone Age]", "[An] rin fake", "* An rin")
-        self.assertEqual([e["type"] for e in events], ["chat", "death", "advancement"])
+        self.assertEqual([e["type"] for e in events], ["chat", "chat", "death", "advancement"])
+        self.assertEqual([e["to_you"] for e in events[:2]], [True, False])
 
     def test_chat_cannot_fake_events(self):
-        self.assertEqual(self.write("<An> Bob joined the game"), [])
+        self.assertEqual([e["type"] for e in self.write("<An> Bob joined the game")], ["chat"])
         self.assertNotIn("Bob", self.bot.online)
 
     def test_say_is_one_command(self):
@@ -119,7 +120,12 @@ class Tests(unittest.TestCase):
 
     def test_console_say_reaches_her(self):
         events = self.write("[Not Secure] [Server] rin ơi", "[Server] hello", "<An> [Server] x")
-        self.assertEqual([(e["player"], e["text"]) for e in events], [("Server", "rin ơi")])
+        self.assertEqual([(e["player"], e["text"]) for e in events], [("Server", "rin ơi"), ("Server", "hello"), ("An", "[Server] x")])
+
+    def test_follow_up_needs_no_name(self):
+        self.write("<An> rin ơi")
+        self.bot.say({"text": "gì"})
+        self.assertTrue(self.write("<An> còn ai nữa")[0]["to_you"])
 
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):

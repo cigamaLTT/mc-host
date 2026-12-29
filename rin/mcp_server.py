@@ -85,7 +85,7 @@ def schema(required=(), **props):
 STR = {"type": "string"}
 TOOLS = [
     {"name": "wait_events",
-     "description": "Wait until something happens: a player mentions you, joins, leaves, dies or earns an "
+     "description": "Wait until something happens: a player chats (to_you = meant for you), joins, leaves, dies or earns an "
                     "advancement, or the chat has been quiet for a long time. Returns the events with what "
                     "you remember about those players; empty if the wait timed out.",
      "inputSchema": schema()},
@@ -165,6 +165,8 @@ class Bot:
         self.said = []
         self.owed = 0         # replies to people who actually asked
         self.spoke_at = 0     # last unprompted line
+        self.talking = {}     # player -> when she last answered them
+        self.asked = set()    # who spoke to her in the latest events
         self.first = True
         self.last_event = time.time()
 
@@ -176,7 +178,7 @@ class Bot:
         return p
 
     def save(self):
-        self.state["history"] = self.state["history"][-30:]
+        self.state["history"] = self.state["history"][-60:]
         tmp = self.state_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.state, f, ensure_ascii=False)
@@ -203,6 +205,14 @@ class Bot:
             (self.online.add if m[2] == "joined" else self.online.discard)(m[1])
         return m
 
+    def chat(self, player, text):
+        """Every chat line is passed on; to_you marks the ones meant for her."""
+        named = re.search(rf"(?<!\w){re.escape(self.a.name)}(?!\w)", text, re.I)
+        follow_up = time.time() - self.talking.get(player, 0) < self.a.follow_up
+        if not (named or follow_up or self.a.all_chat):
+            return None
+        return {"type": "chat", "player": player, "text": clean(text, 300), "to_you": bool(named or follow_up)}
+
     def parse(self, line):
         m = self.track(line)
         if m:
@@ -210,14 +220,10 @@ class Bot:
         m = CHAT.match(line)
         if m:
             self.online.add(m[1])
-            if re.search(rf"(?<!\w){re.escape(self.a.name)}(?!\w)", m[2], re.I):
-                return {"type": "chat", "player": m[1], "text": clean(m[2], 300)}
-            return None
+            return self.chat(m[1], m[2])
         m = CONSOLE.match(line)
         if m:
-            if re.search(rf"(?<!\w){re.escape(self.a.name)}(?!\w)", m[1], re.I):
-                return {"type": "chat", "player": "Server", "text": clean(m[1], 300)}
-            return None
+            return self.chat("Server", m[1])
         m = ADVANCEMENT.match(line)
         if m:
             return {"type": "advancement", "player": m[1], "text": clean(m[2], 100)}
@@ -325,7 +331,9 @@ class Bot:
             time.sleep(1)
         if found:
             self.last_event = time.time()
-        found = found[-8:]
+        found = found[-20:]
+        asked = {e["player"] for e in found if e.get("to_you")}
+        self.asked = asked or self.asked
         out = {"events": found, "online": sorted(self.online), "players": {}}
         for name in {e["player"] for e in found}:
             p = self.player(name)
@@ -333,7 +341,7 @@ class Bot:
             away = (time.time() - p.get("talked_at", time.time())) / 86400
             if away >= 1:
                 info["days_since_they_talked_to_you"] = int(away)
-            if any(e["type"] == "chat" and e["player"] == name for e in found):
+            if name in asked:
                 p["affection"] = min(100, p["affection"] + 1)
                 p["talked_at"] = self.since[name] = time.time()
             info.update(mood=mood(p["affection"]), affection=p["affection"])
@@ -343,7 +351,7 @@ class Bot:
             out["memories"] = self.state["events"][-15:]
             self.first = False
         self.state["history"] += [e for e in found if e["type"] == "chat"]
-        self.owed = min(3, self.owed + sum(e["type"] in ("chat", "recall") for e in found))
+        self.owed = min(3, self.owed + sum(bool(e.get("to_you")) or e["type"] == "recall" for e in found))
         self.save()
         return out
 
@@ -383,6 +391,11 @@ class Bot:
         self.said = [t for t in self.said if now - t < 60]
         if len(self.said) >= self.a.per_minute:
             raise ValueError("Too chatty, wait a minute.")
+        if args.get("to"):
+            self.talking[str(args["to"])] = now
+        else:  # whoever she just heard from may answer without naming her
+            for name in self.asked:
+                self.talking[name] = now
         if self.owed:
             self.owed -= 1
         elif now - self.spoke_at < self.a.unprompted_gap:
@@ -573,6 +586,10 @@ def options(argv=None):
     p.add_argument("--neglect", type=int, default=1200, help="seconds ignored before she sulks, 0 = never")
     p.add_argument("--probe-every", type=int, default=240, help="seconds between looks at what a player does")
     p.add_argument("--probe-delay", type=float, default=1.0, help="seconds to wait for each answer")
+    p.add_argument("--follow-up", type=int, default=90,
+                   help="seconds after an answer in which that player need not say her name")
+    p.add_argument("--only-mentions", dest="all_chat", action="store_false",
+                   help="do not pass on chat that is not meant for her (saves quota)")
     p.add_argument("--per-minute", type=int, default=6)
     p.add_argument("--unprompted-gap", type=int, default=90, help="seconds between lines nobody asked for")
     p.add_argument("--gift-cooldown", type=int, default=600)

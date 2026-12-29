@@ -13,7 +13,7 @@ The client must allow a tool call to run longer than `--wait` (3000 s by default
 Add `--components` for Minecraft 1.20.5+.
 
 ## What she does
-- Replies when her name is mentioned, whispers, greets, reacts to deaths and advancements,
+- Reads the whole chat (`--only-mentions` to limit it). Replies when her name is mentioned, whispers, greets, reacts to deaths and advancements,
   starts a chat when it has been quiet.
 - Tells players how to use her: once when she starts, and once to each newcomer.
 - Sulks when ignored for a long time, and gets jealous of whatever creature is next to you or under you, or what
