@@ -17,7 +17,7 @@ class Tests(unittest.TestCase):
         self.log = os.path.join(d, "console.log")
         with open(self.log, "w") as f:
             f.write(P + "An joined the game\n" + P + "<An> rin old message\n")
-        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0", "--line-delay", "0", "--vitals-every", "0"]))
+        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0", "--line-delay", "0", "--vitals-every", "0", "--inventory-every", "0"]))
         self.sent = []
         self.bot.send = self.sent.append
         self.bot.state["announced_at"] = float("inf")
@@ -235,6 +235,19 @@ class Tests(unittest.TestCase):
         out = self.bot.activity({"player": "An"})
         self.assertIn("Giết 58", out)
         self.assertNotIn("bí mật", out)
+
+    def test_inventory_changes(self):
+        sword = ('{Slot: 0b, id: "minecraft:netherite_sword", tag: {Enchantments: [{id: "minecraft:mending", '
+                 'lvl: 1}], display: {Name: \'{"text":"Calamity"}\'}}, Count: 1b}')
+        self.assertEqual(m.inventory_items(f"[{sword}]"), {"netherite sword (Calamity)": 1})
+        bags = [f"[{sword}]", '[{Slot: 1b, id: "minecraft:diamond", Count: 3b}]']
+        self.bot.ask = lambda command, who: ("An", bags.pop(0))
+        self.bot.a.inventory_every = 0.001
+        self.bot.inventory()
+        time.sleep(0.01)
+        self.bot.inventory()
+        self.assertEqual(self.bot.doings["An"],
+                         {"got": ["diamond x3"], "no_longer_has": ["netherite sword (Calamity)"]})
 
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):

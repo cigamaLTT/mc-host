@@ -5,6 +5,7 @@ Reads console.log, writes to console.fifo (the layout MC Host uses). The model o
 tools below: every console command is built here, player text never becomes a command.
 """
 import argparse
+import collections
 import glob
 import gzip
 import json
@@ -95,6 +96,47 @@ STATS = {"rin_hp": "health", "rin_food": "food", "rin_air": "air", "rin_level": 
 SCORE = re.compile(PREFIX + NAME + r" has (-?\d+) \[(rin_\w+)\]$")
 DID = {"rin_kills": "killed {n} mobs", "rin_fish": "caught {n} fish", "rin_sleep": "slept in a bed",
        "rin_bred": "bred animals", "rin_trade": "traded with a villager {n} times"}
+
+
+def inventory_items(snbt):
+    """Counter of 'id (custom name)' -> amount, from the text of 'data get entity P Inventory'."""
+    items, depth, quote, start, i = collections.Counter(), 0, "", 0, 0
+    top = []  # characters of the current item that are not inside a nested compound
+    while i < len(snbt):
+        c = snbt[i]
+        if quote:
+            if c == "\\":
+                if depth == 1:
+                    top.append(snbt[i:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+        elif c in "\"'":
+            quote = c
+        elif c == "{":
+            depth += 1
+            if depth == 1:
+                start, top = i, []
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                flat = "".join(top)
+                item = re.search(r'\bid: "(?:minecraft:)?([^"]+)"', flat)
+                count = re.search(r"\bCount: (\d+)b", flat)
+                if item:
+                    label = item[1].replace("_", " ")
+                    name = re.search(r"display: \{.*?Name: '(.*?)(?<!\\)'", snbt[start:i])
+                    if name:
+                        try:
+                            label += f" ({plain(json.loads(name[1].replace(chr(92) + chr(39), chr(39))))})"
+                        except ValueError:
+                            pass
+                    items[clean(label, 80)] += int(count[1]) if count else 1
+        if depth == 1 and c != "{":
+            top.append(c)
+        i += 1
+    return items
 
 
 def schema(required=(), **props):
@@ -249,6 +291,8 @@ class Bot:
         self.told_at = 0
         self.objectives = False
         self.polled = set()     # players read at least once
+        self.bags = {}          # player -> what they carried last time
+        self.bag_check = 0
         self.burnt = {}     # player -> last time she was told they were on fire
         self.offset = 0
         self.online = set()
@@ -430,12 +474,36 @@ class Bot:
         return "\n".join(f"{time.strftime('%d/%m %H:%M', time.localtime(t))} {k}: {clean(x, 250)}"
                          for t, k, x in reversed(rows))
 
+    def inventory(self):
+        """Pick-ups and drops leave nothing in the log, so compare the inventory with last time."""
+        now = time.time()
+        if not self.a.inventory_every or now - self.bag_check < self.a.inventory_every:
+            return
+        self.bag_check = now
+        for player in sorted(self.online):
+            found = self.ask(f"data get entity {player} Inventory", player)
+            if not found:
+                continue
+            bag, before = inventory_items(found[1]), self.bags.get(player)
+            self.bags[player] = bag
+            if before is None:
+                continue
+            # only kinds that appeared or ran out: amounts change all the time while playing
+            new = [f"{n} x{bag[n]}" for n in bag if n not in before]
+            gone = [n for n in before if n not in bag]
+            seen = self.doings.setdefault(player, {})
+            if new:
+                seen["got"] = (seen.get("got", []) + new)[-6:]
+            if gone:
+                seen["no_longer_has"] = (seen.get("no_longer_has", []) + gone)[-6:]
+
     def vitals(self):
         """Damage, eating, levels, kills and so on, gathered and handed over in batches."""
         now = time.time()
         if not self.a.vitals_every or not self.online or now - self.vitals_check < self.a.vitals_every:
             return []
         self.vitals_check = now
+        self.inventory()
         if not self.objectives:
             for name, criterion in STATS.items():
                 self.send(f"scoreboard objectives add {name} {criterion}")
@@ -998,6 +1066,8 @@ def options(argv=None):
     p.add_argument("--neglect", type=int, default=180, help="seconds ignored before she sulks, 0 = never")
     p.add_argument("--jitter", type=float, default=60, help="random extra seconds on --idle and --neglect")
     p.add_argument("--line-delay", type=float, default=1.5, help="pause between the parts of one reply")
+    p.add_argument("--inventory-every", type=float, default=20,
+                   help="seconds between inventory looks, 0 = never (each look is one long console line)")
     p.add_argument("--journal", default="", help="MC Host's journal.db, default: next to the server folder")
     p.add_argument("--vitals-every", type=float, default=3, help="seconds between reading health etc, 0 = never")
     p.add_argument("--activity-every", type=float, default=30, help="batch ordinary happenings this long")
