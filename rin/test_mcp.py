@@ -111,6 +111,12 @@ class Tests(unittest.TestCase):
         self.bot.say({"text": "Mình không thèm giúp đâu... đưa đây!"})
         self.assertIn("đưa đây", self.sent[-1])
 
+    def test_her_lines_show_in_console_but_are_not_events(self):
+        self.bot.say({"text": "rin đây"})
+        with open(self.log) as f:
+            self.assertIn("[Rin/CHAT]: <Rin> rin đây", f.read())
+        self.assertEqual(self.write(), [])
+
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):
             with self.assertRaises(ValueError):

@@ -227,6 +227,7 @@ class Bot:
             msg = [{"text": f"<{self.a.name}> ", "color": "light_purple"},
                    {"text": line.format(name=self.a.name.lower()), "color": "yellow"}]
             self.send(f"tellraw {to} " + json.dumps(msg, ensure_ascii=False))
+            self.echo(msg[0]["text"] + msg[1]["text"])
 
     def announce(self, events):
         """Everyone hears it when she starts (at most every 6 hours); newcomers once when they join."""
@@ -350,6 +351,15 @@ class Bot:
         finally:
             os.close(fd)
 
+    def echo(self, line):
+        """tellraw leaves no trace in the console, so write her line there for the owner to see.
+        The tag is not "Server thread", so it is never read back as a game event."""
+        try:
+            with open(self.log, "a", encoding="utf-8") as f:
+                f.write(time.strftime("[%H:%M:%S] ") + f"[{self.a.name}/CHAT]: {line}\n")
+        except OSError:
+            pass  # read-only log: the game chat still works
+
     def target(self, name):
         """Only players who are online can be named in a command."""
         if name not in self.online or not re.fullmatch(NAME, name):
@@ -377,6 +387,7 @@ class Bot:
         head = f"<{self.a.name}> " if to == "@a" else f"<{self.a.name} → {to}> "
         msg = [{"text": head, "color": "light_purple"}, {"text": text, "color": "white"}]
         self.send(f"tellraw {to} " + json.dumps(msg, ensure_ascii=False))
+        self.echo(head + text)
         if to == "@a":
             self.state["history"].append({"player": self.a.name, "text": text})
             self.save()
