@@ -27,6 +27,11 @@ DEATH = re.compile(PREFIX + NAME + r" ((?:was (?:slain|shot|blown up|killed|fire
                    r"skewered|struck|frozen|stung|doomed|poked|pricked|burnt)|drowned|fell|hit the ground|blew up|"
                    r"burned to death|went up in flames|tried to swim|starved|suffocated|died|withered away|"
                    r"walked into|experienced kinetic energy|discovered the floor|froze to death).*)$")
+# Anything else the game says about an online player (modded deaths, mod messages...) goes to the model
+# as it is. These lines are server noise or private and are never passed on.
+OTHER = re.compile(PREFIX + NAME + r" (.+)$")
+NOISE = re.compile(r"^(?:issued server command|lost connection|moved |was kicked|has the following|logged in|"
+                   r"\(formerly)")
 
 ITEMS = [("bread", 3), ("apple", 3), ("torch", 16), ("oak_log", 8), ("cobblestone", 16), ("stick", 8),
          ("string", 4), ("leather", 2), ("paper", 5), ("coal", 6), ("feather", 4), ("flower_pot", 1),
@@ -83,7 +88,7 @@ TOOLS = [
                     "advancement, or the chat has been quiet for a long time. Returns the events with what "
                     "you remember about those players; empty if the wait timed out.",
      "inputSchema": schema()},
-    {"name": "say", "description": "Say one short line in chat (max 200 chars). Set 'to' to whisper it to one player.",
+    {"name": "say", "description": "Say one short line in chat (max 120 chars). Set 'to' to whisper it to one player.",
      "inputSchema": schema(["text"], text=STR, to=STR)},
     {"name": "gift", "description": "Give a player a present. kind=item: a random ordinary item. "
                                     "kind=food: random food carrying the name you choose (food_name).",
@@ -157,6 +162,8 @@ class Bot:
         for line in self.lines():  # learn who is online, ignore old chat
             self.track(line)
         self.said = []
+        self.owed = 0         # replies to people who actually asked
+        self.spoke_at = 0     # last unprompted line
         self.first = True
         self.last_event = time.time()
 
@@ -208,9 +215,10 @@ class Bot:
         m = ADVANCEMENT.match(line)
         if m:
             return {"type": "advancement", "player": m[1], "text": clean(m[2], 100)}
-        m = DEATH.match(line)
-        if m and m[1] in self.online:
-            return {"type": "death", "player": m[1], "text": clean(m[2], 150)}
+        m = OTHER.match(line)
+        if m and m[1] in self.online and not NOISE.match(m[2]):
+            kind = "death" if DEATH.match(line) else "game"
+            return {"type": kind, "player": m[1], "text": clean(m[2], 150)}
         return None
 
     def explain(self, to="@a"):
@@ -328,6 +336,7 @@ class Bot:
             out["memories"] = self.state["events"][-15:]
             self.first = False
         self.state["history"] += [e for e in found if e["type"] == "chat"]
+        self.owed = min(3, self.owed + sum(e["type"] in ("chat", "recall") for e in found))
         self.save()
         return out
 
@@ -348,7 +357,7 @@ class Bot:
         return name
 
     def say(self, args):
-        text = clean(args.get("text", ""), 200)
+        text = clean(args.get("text", ""), 120)
         if not text:
             raise ValueError("Empty line.")
         if REFUSAL.search(text):
@@ -358,6 +367,12 @@ class Bot:
         self.said = [t for t in self.said if now - t < 60]
         if len(self.said) >= self.a.per_minute:
             raise ValueError("Too chatty, wait a minute.")
+        if self.owed:
+            self.owed -= 1
+        elif now - self.spoke_at < self.a.unprompted_gap:
+            raise ValueError("Stay quiet: nobody asked and you spoke recently.")
+        else:
+            self.spoke_at = now
         self.said.append(now)
         head = f"<{self.a.name}> " if to == "@a" else f"<{self.a.name} → {to}> "
         msg = [{"text": head, "color": "light_purple"}, {"text": text, "color": "white"}]
@@ -541,7 +556,8 @@ def options(argv=None):
     p.add_argument("--neglect", type=int, default=1200, help="seconds ignored before she sulks, 0 = never")
     p.add_argument("--probe-every", type=int, default=240, help="seconds between looks at what a player does")
     p.add_argument("--probe-delay", type=float, default=1.0, help="seconds to wait for each answer")
-    p.add_argument("--per-minute", type=int, default=10)
+    p.add_argument("--per-minute", type=int, default=6)
+    p.add_argument("--unprompted-gap", type=int, default=90, help="seconds between lines nobody asked for")
     p.add_argument("--gift-cooldown", type=int, default=600)
     p.add_argument("--join-delay", type=float, default=5, help="seconds before explaining to a newcomer")
     p.add_argument("--recall-command", default="",

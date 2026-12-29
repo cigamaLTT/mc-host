@@ -19,6 +19,7 @@ Add `--components` for Minecraft 1.20.5+.
 - Sulks when ignored for a long time, and gets jealous of whatever creature is next to you or under you, or what
   is in your hand (read-only `data get` checks; tune with `--neglect`, `--probe-every`).
 - Notices when you have not talked to her for days.
+- Hands every other game message about a player to the model, and keeps her brief.
 - Keeps an affection score and notes per player.
 - Gives random ordinary items or named food; shows hearts, sounds and small buffs.
 

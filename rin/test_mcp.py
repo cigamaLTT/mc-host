@@ -91,7 +91,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.write()[0]["type"], "neglected")
         self.assertEqual(self.write(), [])
 
+    def test_any_game_message_reaches_the_model(self):
+        events = self.write("An was obliterated by a modded thing", "An issued server command: /msg Bob x",
+                            "An lost connection: bye", "Saving the game")
+        self.assertEqual([(e["type"], e["player"]) for e in events], [("game", "An")])
+
+    def test_quiet_unless_asked(self):
+        self.bot.say({"text": "một"})
+        with self.assertRaises(ValueError):
+            self.bot.say({"text": "hai"})
+        self.write("<An> rin ơi")
+        self.bot.say({"text": "ba"})
+
     def test_refusal_stays_in_character(self):
+        self.bot.a.unprompted_gap = 0
         for text in ("Xin lỗi, tôi không thể hỗ trợ yêu cầu này.", "I'm sorry, I can't help with that."):
             self.bot.say({"text": text})
             self.assertTrue(any(h in self.sent[-1] for h in m.HUFFS), self.sent[-1])
