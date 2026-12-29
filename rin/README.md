@@ -19,6 +19,8 @@ Add `--components` for Minecraft 1.20.5+.
 - Sulks when ignored for a long time, and gets jealous of whatever creature is next to you or under you, or what
   is in your hand (read-only `data get` checks; tune with `--neglect`, `--probe-every`).
 - Cries out when a player is on fire (the log does not say so; a silent check every 8 s).
+- Follows what happens to players (damage, eating, levels, kills, fishing, sleep) through scoreboard
+  objectives named `rin_*`; remove them with `scoreboard objectives remove rin_hp` and so on.
 - Gets sulkier each time she is ignored, and stops after the third until you speak.
 - Notices when you have not talked to her for days.
 - Hands every other game message about a player to the model, and keeps her brief.

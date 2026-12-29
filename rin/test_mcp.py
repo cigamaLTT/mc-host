@@ -2,6 +2,7 @@ import gzip
 import json
 import os
 import tempfile
+import time
 import unittest
 
 import mcp_server as m
@@ -15,7 +16,7 @@ class Tests(unittest.TestCase):
         self.log = os.path.join(d, "console.log")
         with open(self.log, "w") as f:
             f.write(P + "An joined the game\n" + P + "<An> rin old message\n")
-        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0", "--line-delay", "0"]))
+        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0", "--jitter", "0", "--fire-every", "0", "--line-delay", "0", "--vitals-every", "0"]))
         self.sent = []
         self.bot.send = self.sent.append
         self.bot.state["announced_at"] = float("inf")
@@ -201,6 +202,24 @@ class Tests(unittest.TestCase):
         self.bot.say({"text": "Hứ, im lâu thế; mình chỉ hỏi thôi"})
         self.assertEqual(len(self.sent), 2)
         self.assertIn('"Mình chỉ hỏi thôi"', self.sent[1])
+
+    def test_damage_and_food_become_events(self):
+        self.bot.a.vitals_every, self.bot.a.activity_every = 0.001, 0
+        values = {}
+
+        def game(command):
+            obj = command.split()[-1]
+            if command.startswith("execute") and obj in values and f"matches {values[obj]} " not in command:
+                with open(self.log, "a") as f:
+                    f.write(P + f"An has {values[obj]} [{obj}]\n")
+        self.bot.send = game
+        values.update(rin_hp=20, rin_food=10)
+        self.assertEqual(self.bot.vitals(), [])  # first reading is only remembered
+        values.update(rin_hp=6, rin_food=14)
+        time.sleep(0.01)
+        event = self.bot.vitals()[0]
+        self.assertEqual((event["type"], event["lost_hearts"], event["hearts_left"]), ("danger", 7, 3))
+        self.assertIn("ate", event)
 
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):

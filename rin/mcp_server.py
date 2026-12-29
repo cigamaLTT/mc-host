@@ -84,6 +84,17 @@ NEARBY = ("execute at {p} run data get entity "
 HOLDING = "data get entity {p} SelectedItem.id"
 # Fire is -20 when not burning, so this stays silent in the console unless the player is on fire.
 BURNING = "execute as {p} unless entity @s[nbt={{Fire:-20s}}] run data get entity @s Health"
+# Live numbers the log never mentions. Scoreboard objectives only watch; nothing in the game changes.
+STATS = {"rin_hp": "health", "rin_food": "food", "rin_air": "air", "rin_level": "level",
+         "rin_kills": "minecraft.custom:minecraft.mob_kills",
+         "rin_fish": "minecraft.custom:minecraft.fish_caught",
+         "rin_sleep": "minecraft.custom:minecraft.sleep_in_bed",
+         "rin_bred": "minecraft.custom:minecraft.animals_bred",
+         "rin_trade": "minecraft.custom:minecraft.traded_with_villager"}
+SCORE = re.compile(PREFIX + NAME + r" has (-?\d+) \[(rin_\w+)\]$")
+DID = {"rin_kills": "killed {n} mobs", "rin_fish": "caught {n} fish", "rin_sleep": "slept in a bed",
+       "rin_bred": "bred animals", "rin_trade": "traded with a villager {n} times"}
+
 
 def schema(required=(), **props):
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
@@ -228,6 +239,11 @@ class Bot:
         self.probed = {}    # player -> (time, what they were doing)
         self.ignored = {}   # player -> sulks in a row that got no answer
         self.fire_check = 0
+        self.scores = {}        # (player, objective) -> last value seen
+        self.doings = {}        # player -> things that happened, not yet told
+        self.vitals_check = 0
+        self.told_at = 0
+        self.objectives = False
         self.burnt = {}     # player -> last time she was told they were on fire
         self.offset = 0
         self.online = set()
@@ -372,6 +388,72 @@ class Bot:
                 return [{"type": "danger", "player": name, "text": "on fire right now", "health": found[1]}]
         return []
 
+    def vitals(self):
+        """Damage, eating, levels, kills and so on, gathered and handed over in batches."""
+        now = time.time()
+        if not self.a.vitals_every or not self.online or now - self.vitals_check < self.a.vitals_every:
+            return []
+        self.vitals_check = now
+        if not self.objectives:
+            for name, criterion in STATS.items():
+                self.send(f"scoreboard objectives add {name} {criterion}")
+            self.objectives = True
+        for player in sorted(self.online):
+            for obj in STATS:
+                last = self.scores.get((player, obj))
+                same = "" if last is None else f"unless score @s {obj} matches {last} "
+                # prints only when the number is new, so the console stays readable
+                self.send(f"execute as {player} if score @s {obj} matches -2147483648.. {same}"
+                          f"run scoreboard players get @s {obj}")
+        time.sleep(self.a.probe_delay)
+        urgent, changed = set(), []
+        for line in self.lines():
+            m = SCORE.match(line)
+            if m:
+                changed.append((m[1], m[3], int(m[2])))
+            else:
+                event = self.parse(line)
+                if event:
+                    self.backlog.append(event)
+        for player, obj, value in changed:
+            last = self.scores.get((player, obj))
+            self.scores[(player, obj)] = value
+            if last is None or value == last:
+                continue
+            seen = self.doings.setdefault(player, {})
+            if obj == "rin_hp":
+                if value < last:
+                    seen["lost_hearts"] = seen.get("lost_hearts", 0) + (last - value) / 2
+                    seen["hearts_left"] = value / 2
+                    if value <= 8 or last - value >= 8:
+                        urgent.add(player)
+                elif "hearts_left" in seen:
+                    seen["hearts_left"] = value / 2
+            elif obj == "rin_food":
+                if value > last:
+                    held = self.ask(HOLDING.format(p=player), player)
+                    seen["ate"] = clean(held[1].strip('"').split(":")[-1], 40) if held else "something"
+                elif value <= 6:
+                    seen["very_hungry"] = True
+            elif obj == "rin_air":
+                if value <= 90 < last:
+                    seen["drowning"] = True
+                    urgent.add(player)
+            elif obj == "rin_level":
+                if value > last:
+                    seen["reached_level"] = value
+            elif value > last:
+                seen["did_" + obj[4:]] = DID[obj].format(n=value - last)
+        ready = [p for p, seen in self.doings.items() if seen]
+        if not ready or not (urgent or now - self.told_at >= self.a.activity_every):
+            return []
+        self.told_at = now
+        events = []
+        for player in sorted(ready):
+            kind = "danger" if player in urgent else "activity"
+            events.append({"type": kind, "player": player, **self.doings.pop(player)})
+        return events
+
     def neglected(self):
         """A player who has ignored her for a long time while doing the same thing."""
         now = time.time()
@@ -417,7 +499,7 @@ class Bot:
             now = time.time()
             if not found:
                 try:
-                    found = self.danger() or self.neglected()
+                    found = self.danger() or self.vitals() or self.neglected()
                 except ValueError:  # server is off
                     pass
             if not found and self.chatty() and self.a.idle and now - self.last_event > self.a.idle + self.extra:
@@ -871,6 +953,8 @@ def options(argv=None):
     p.add_argument("--neglect", type=int, default=180, help="seconds ignored before she sulks, 0 = never")
     p.add_argument("--jitter", type=float, default=60, help="random extra seconds on --idle and --neglect")
     p.add_argument("--line-delay", type=float, default=1.5, help="pause between the parts of one reply")
+    p.add_argument("--vitals-every", type=float, default=3, help="seconds between reading health etc, 0 = never")
+    p.add_argument("--activity-every", type=float, default=30, help="batch ordinary happenings this long")
     p.add_argument("--fire-every", type=float, default=8, help="seconds between fire checks, 0 = never")
     p.add_argument("--probe-every", type=int, default=90, help="seconds between looks at what a player does")
     p.add_argument("--probe-delay", type=float, default=1.0, help="seconds to wait for each answer")
@@ -879,7 +963,7 @@ def options(argv=None):
     p.add_argument("--only-mentions", dest="all_chat", action="store_false",
                    help="do not pass on chat that is not meant for her (saves quota)")
     p.add_argument("--per-minute", type=int, default=6)
-    p.add_argument("--unprompted-gap", type=int, default=90, help="seconds between lines nobody asked for")
+    p.add_argument("--unprompted-gap", type=int, default=30, help="seconds between lines nobody asked for")
     p.add_argument("--gift-cooldown", type=int, default=600)
     p.add_argument("--join-delay", type=float, default=5, help="seconds before explaining to a newcomer")
     p.add_argument("--recall-command", default="",
