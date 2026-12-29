@@ -1,6 +1,7 @@
 import gzip
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -185,7 +186,7 @@ class Tests(unittest.TestCase):
         self.bot.a.probe_every = 0
         seen = []
         for _ in range(5):
-            self.bot.since["An"] = 0
+            self.bot.since["An"] = time.time() - 300
             seen += [e["ignored_times"] for e in self.write() if e["type"] == "neglected"]
         self.assertEqual(seen, [1, 2, 3])
         self.write("<An> rin ơi")
@@ -238,17 +239,60 @@ class Tests(unittest.TestCase):
         self.assertNotIn("bí mật", out)
 
     def test_inventory_changes(self):
-        sword = ('{Slot: 0b, id: "minecraft:netherite_sword", tag: {Enchantments: [{id: "minecraft:mending", '
-                 'lvl: 1}], display: {Name: \'{"text":"Calamity"}\'}}, Count: 1b}')
-        self.assertEqual(m.inventory_items(f"[{sword}]"), {"netherite sword (Calamity)": 1})
-        bags = [f"[{sword}]", '[{Slot: 1b, id: "minecraft:diamond", Count: 3b}]']
-        self.bot.ask = lambda command, who: ("An", bags.pop(0))
+        slots = {0: ("netherite_sword", 1, '{"text":"Calamity"}'), 1: ("bread", 3, None)}
+
+        def game(command):
+            out = ""
+            slot = int(re.search(r"Slot:(-?\d+)b", command)[1])
+            item = slots.get(slot)
+            if command.endswith(f"XpLevel {slot}"):
+                out = "" if item else f"XpLevel on An after scale factor of {slot}.00 is 9"
+            elif item:
+                known = re.search(r'id:"minecraft:(\w+)"', command)
+                if not (known and known[1] == item[0]):
+                    value = {"Slot": f"{slot}b", "id": f'"minecraft:{item[0]}"', "Count": f"{item[1]}b",
+                             "Name": item[2] and f"'{item[2]}'"}[command.rsplit(".", 1)[1]]
+                    out = value and f"An has the following entity data: {value}"
+            if out:
+                with open(self.log, "a") as f:
+                    f.write(P + out + "\n")
+        self.bot.send = game
         self.bot.a.inventory_every = 0.001
         self.bot.inventory()
+        self.assertEqual(self.bot.bags["An"][0], ("minecraft:netherite_sword", '\'{"text":"Calamity"}\''))
+        self.assertEqual(self.bot.doings, {})
+        del slots[0]
+        slots[5] = ("diamond", 3, None)
         time.sleep(0.01)
         self.bot.inventory()
         self.assertEqual(self.bot.doings["An"],
                          {"got": ["diamond x3"], "no_longer_has": ["netherite sword (Calamity)"]})
+
+    def test_xp(self):
+        self.assertEqual(m.xp_total(33) - m.xp_total(29), 470)
+        self.assertEqual([m.xp_total(n) for n in (16, 17, 31, 32)], [352, 394, 1507, 1628])
+
+    def test_long_lines_are_split_between_words(self):
+        text = "Second General là Tevus, canh giữ Burnt Palace. " * 4
+        self.bot.say({"text": text})
+        parts = [json.loads(c.split(" ", 2)[2])[1]["text"] for c in self.sent]
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(len(x) <= 110 for x in parts))
+        self.assertEqual(" ".join(parts), text.strip())
+
+    def test_sulk_must_be_spoken_and_returns_later(self):
+        self.bot.since["An"] = 0
+        self.assertTrue(self.bot.wait_events({})["speak_now"])
+        self.bot.ignored["An"] = 3
+        self.bot.since["An"] = time.time() - 600
+        self.assertEqual(self.write(), [])
+        self.bot.since["An"] = time.time() - 1000
+        self.assertEqual(self.write()[0]["ignored_times"], 1)
+
+    def test_join_knows_how_long_they_were_away(self):
+        self.write("An left the game")
+        self.bot.player("An")["left_at"] -= 330
+        self.assertEqual(self.write("An joined the game")[0]["away_minutes"], 5)
 
     def test_research_reads_map_data(self):
         packs = os.path.join(self.bot.a.server, "world", "datapacks")

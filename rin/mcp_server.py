@@ -5,10 +5,10 @@ Reads console.log, writes to console.fifo (the layout MC Host uses). The model o
 tools below: every console command is built here, player text never becomes a command.
 """
 import argparse
-import collections
 import glob
 import gzip
 import json
+import math
 import os
 import random
 import re
@@ -98,45 +98,63 @@ DID = {"rin_kills": "killed {n} mobs", "rin_fish": "caught {n} fish", "rin_sleep
        "rin_bred": "bred animals", "rin_trade": "traded with a villager {n} times"}
 
 
-def inventory_items(snbt):
-    """Counter of 'id (custom name)' -> amount, from the text of 'data get entity P Inventory'."""
-    items, depth, quote, start, i = collections.Counter(), 0, "", 0, 0
-    top = []  # characters of the current item that are not inside a nested compound
-    while i < len(snbt):
-        c = snbt[i]
-        if quote:
-            if c == "\\":
-                if depth == 1:
-                    top.append(snbt[i:i + 2])
-                i += 2
-                continue
-            if c == quote:
-                quote = ""
-        elif c in "\"'":
-            quote = c
-        elif c == "{":
-            depth += 1
-            if depth == 1:
-                start, top = i, []
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                flat = "".join(top)
-                item = re.search(r'\bid: "(?:minecraft:)?([^"]+)"', flat)
-                count = re.search(r"\bCount: (\d+)b", flat)
-                if item:
-                    label = item[1].replace("_", " ")
-                    name = re.search(r"display: \{.*?Name: '(.*?)(?<!\\)'", snbt[start:i])
-                    if name:
-                        try:
-                            label += f" ({plain(json.loads(name[1].replace(chr(92) + chr(39), chr(39))))})"
-                        except ValueError:
-                            pass
-                    items[clean(label, 80)] += int(count[1]) if count else 1
-        if depth == 1 and c != "{":
-            top.append(c)
-        i += 1
-    return items
+SLOTS = [*range(36), 100, 101, 102, 103, -106]
+SCALED = re.compile(PREFIX + r"XpLevel on " + NAME + r" after scale factor of (-?\d+)\.00 is ")
+
+
+def slot_queries(player, slot, known):
+    """Commands that print a slot (Slot, id, Count, custom name) only if it differs from what we know."""
+    here = f"Inventory[{{Slot:{slot}b}}]"
+    head = f"execute as {player} "
+    out = []
+    if known:
+        item, name = known
+        same = f'Slot:{slot}b,id:"{item}"' + (f",tag:{{display:{{Name:{name}}}}}" if name else "")
+        # an emptied slot has no data to print, so its number is printed as a scale factor instead
+        out.append(head + f"unless data entity @s {here} run data get entity @s XpLevel {slot}")
+        head += f"unless data entity @s Inventory[{{{same}}}] "
+    head += f"if data entity @s {here}"
+    for key in ("Slot", "id", "Count"):
+        out.append(f"{head} run data get entity @s {here}.{key}")
+    out.append(f"{head}.tag.display.Name run data get entity @s {here}.tag.display.Name")
+    return out
+
+
+def item_label(item, name):
+    label = item.split(":")[-1].replace("_", " ")
+    if name:
+        text = name[1:-1].replace("\\'", "'").replace('\\"', '"') if name[0] in "'\"" else name
+        try:
+            text = plain(json.loads(text))
+        except ValueError:
+            pass
+        label += f" ({text})"
+    return clean(label, 80)
+
+
+def xp_total(level):
+    """Experience points from zero to this level (Minecraft Java)."""
+    if level <= 16:
+        return level * level + 6 * level
+    if level <= 31:
+        return round(2.5 * level * level - 40.5 * level + 360)
+    return round(4.5 * level * level - 162.5 * level + 2220)
+
+
+def split_lines(text, width=110, most=4):
+    """Chat-sized messages: at semicolons, then sentences, then words; never in the middle of a word."""
+    lines = []
+    for part in re.split(r"[;；]", text):
+        line = ""
+        for sentence in re.split(r"(?<=[.!?…~])\s+", part.strip()):
+            for word in ([sentence] if len(sentence) <= width else sentence.split()):
+                if line and len(line) + 1 + len(word) > width:
+                    lines.append(line)
+                    line = ""
+                line = f"{line} {word}".strip()
+        if line:
+            lines.append(line)
+    return lines[:most]
 
 
 def schema(required=(), **props):
@@ -150,7 +168,7 @@ TOOLS = [
                     "advancement, or the chat has been quiet for a long time. Returns the events with what "
                     "you remember about those players; empty if the wait timed out.",
      "inputSchema": schema()},
-    {"name": "say", "description": "Say one short line in chat (max 120 chars). Set 'to' to whisper it to one player.",
+    {"name": "say", "description": "Say one short line in chat (aim under 110 characters; longer text is split into messages). Set 'to' to whisper it to one player.",
      "inputSchema": schema(["text"], text=STR, to=STR)},
     {"name": "gift", "description": "Give a player a present. kind=item: a random ordinary item. "
                                     "kind=food: random food carrying the name you choose (food_name).",
@@ -187,6 +205,10 @@ TOOLS = [
                                        "'who is Y', not terrain. The answer arrives later as a 'recall' event. "
                                        "keywords: the proper names, in English.",
      "inputSchema": schema(["player", "question", "keywords"], player=STR, question=STR, keywords=STR)},
+    {"name": "xp_needed", "description": "Exact experience points an online player still needs to reach a level. "
+                                        "Always use this for XP questions instead of working it out yourself.",
+     "inputSchema": schema(["player", "level"], player=STR, level={"type": "integer", "minimum": 1, "maximum": 1000},
+                           xp_per_mob={"type": "integer", "minimum": 1})},
     {"name": "next_steps", "description": "For guiding a player: what they did lately and a few goals within "
                                           "reach. Secret and far-off goals are never included.",
      "inputSchema": schema(["player"], player=STR)},
@@ -312,6 +334,7 @@ class Bot:
         self.journal_path = a.journal or os.path.join(os.path.dirname(os.path.abspath(a.server)), "journal.db")
         newest = self.journal("SELECT max(id) FROM events")
         self.journal_seen = newest[0][0] or 0 if newest else 0
+        self.last_said = 0
         self.last_event = time.time()
         self.extra = random.uniform(0, a.jitter)  # so she is not on a clock
 
@@ -361,7 +384,14 @@ class Bot:
     def parse(self, line):
         m = self.track(line)
         if m:
-            return {"type": "join" if m[2] == "joined" else "leave", "player": m[1]}
+            p, now = self.player(m[1]), time.time()
+            if m[2] == "left":
+                p["left_at"] = now
+                return {"type": "leave", "player": m[1]}
+            event = {"type": "join", "player": m[1]}
+            if p.get("left_at"):
+                event["away_minutes"] = int((now - p["left_at"]) // 60)
+            return event
         m = CHAT.match(line)
         if m:
             self.online.add(m[1])
@@ -486,21 +516,71 @@ class Bot:
             return
         self.bag_check = now
         for player in sorted(self.online):
-            found = self.ask(f"data get entity {player} Inventory", player)
-            if not found:
-                continue
-            bag, before = inventory_items(found[1]), self.bags.get(player)
+            before = self.bags.get(player)
+            first = before is None
+            if first:
+                before = self.saved_bag(player)
+            for slot in SLOTS:
+                for command in slot_queries(player, slot, before.get(slot)):
+                    self.send(command)
+            time.sleep(self.a.probe_delay)
+            bag, values = dict(before), []
+            data = re.compile(PREFIX + player + r" has the following entity data: (.*)$")
+            for line in self.lines():
+                m, empty = data.match(line), SCALED.match(line)
+                if m:
+                    values.append(m[1])
+                elif empty and empty[1] == player:
+                    bag.pop(int(empty[2]), None)
+                else:
+                    event = self.parse(line)
+                    if event:
+                        self.backlog.append(event)
+            counts, i = {}, 0
+            while i + 2 < len(values):
+                slot, item, count = values[i:i + 3]
+                i += 3
+                if not re.fullmatch(r"-?\d+b", slot) or not re.fullmatch(r'"[a-z0-9_.:/\-]+"', item):
+                    break
+                name = ""
+                if i < len(values) and not re.fullmatch(r"-?\d+b", values[i]):
+                    name = values[i]
+                    i += 1
+                item = item.strip('"')
+                bag[int(slot[:-1])] = (item, name if len(name) < 500 else "")
+                label = item_label(item, name)
+                counts[label] = counts.get(label, 0) + int(count.rstrip("b"))
             self.bags[player] = bag
-            if before is None:
+            if first:
                 continue
-            # only kinds that appeared or ran out: amounts change all the time while playing
-            new = [f"{n} x{bag[n]}" for n in bag if n not in before]
-            gone = [n for n in before if n not in bag]
+            # only kinds that appeared or ran out: amounts and places change all the time while playing
+            had = {item_label(*v) for v in before.values()}
+            has = {item_label(*v) for v in bag.values()}
             seen = self.doings.setdefault(player, {})
-            if new:
-                seen["got"] = (seen.get("got", []) + new)[-6:]
-            if gone:
-                seen["no_longer_has"] = (seen.get("no_longer_has", []) + gone)[-6:]
+            if has - had:
+                seen["got"] = (seen.get("got", []) + [f"{n} x{counts.get(n, 1)}" for n in sorted(has - had)])[-6:]
+            if had - has:
+                seen["no_longer_has"] = (seen.get("no_longer_has", []) + sorted(had - has))[-6:]
+
+    def saved_bag(self, player):
+        """slot -> (id, name) from the last save, so the first look prints little."""
+        try:
+            with open(os.path.join(self.a.server, "usercache.json"), encoding="utf-8") as fh:
+                uuid = next(u["uuid"] for u in json.load(fh) if u["name"] == player)
+            if not re.fullmatch(r"[0-9a-f-]{36}", uuid):
+                return {}
+            with gzip.open(os.path.join(self.world_dir(), "playerdata", uuid + ".dat")) as fh:
+                data = files.nbt(fh.read())
+            bag = {}
+            for e in data.get("Inventory", []):
+                name = e.get("tag", {}).get("display", {}).get("Name", "")
+                if name:
+                    name = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+                if re.fullmatch(r"[a-z0-9_.:/\-]+", e["id"]) and name.isprintable():
+                    bag[e["Slot"]] = (e["id"], name)
+            return bag
+        except (OSError, ValueError, StopIteration, KeyError, AttributeError, EOFError, struct.error, zlib.error):
+            return {}
 
     def vitals(self):
         """Damage, eating, levels, kills and so on, gathered and handed over in batches."""
@@ -582,14 +662,17 @@ class Bot:
                 self.ignored.pop(name, None)
         for name in sorted(self.online):
             silent = now - self.since.setdefault(name, now)
-            if self.ignored.get(name, 0) >= 3:  # she gave up until they speak
-                continue
+            if self.ignored.get(name, 0) >= 3:  # she gave up, for a good while
+                if silent < self.a.give_up:
+                    continue
+                self.ignored[name] = 0
             when, before = self.probed.get(name, (0, None))
-            if not self.a.neglect or silent < self.a.neglect / 2 or now - when < self.a.probe_every:
+            due = silent >= self.a.neglect + self.extra and now - self.last_said >= 60
+            if not self.a.neglect or not due and (silent < self.a.neglect / 2 or now - when < self.a.probe_every):
                 continue
             doing = self.probe(name)
             self.probed[name] = (now, doing)
-            if silent >= self.a.neglect + self.extra:
+            if due:
                 self.since[name] = now  # one sulk per stretch of silence
                 self.ignored[name] = self.ignored.get(name, 0) + 1
                 return [{"type": "neglected", "player": name, "minutes": int(silent // 60),
@@ -620,7 +703,8 @@ class Bot:
                     found = self.danger() or self.vitals() or self.news() or self.neglected()
                 except ValueError:  # server is off
                     pass
-            if not found and self.chatty() and self.a.idle and now - self.last_event > self.a.idle + self.extra:
+            # neglected already covers silence, and knows what they are doing
+            if not found and not self.a.neglect and self.chatty() and self.a.idle and now - self.last_event > self.a.idle + self.extra:
                 found = [{"type": "quiet", "player": random.choice(self.chatty())}]
             if found or now >= end:
                 break
@@ -645,12 +729,15 @@ class Bot:
                     info["ignored_you_times"] = self.ignored.pop(name)
             info.update(mood=mood(p["affection"]), affection=p["affection"])
             out["players"][name] = info
+        if any(e["type"] in ("neglected", "quiet", "recall", "danger") or e.get("to_you") for e in found):
+            out["speak_now"] = True  # the timing was already decided here; silence would be a bug
         if self.first:
             out["earlier"] = list(self.state["history"])
             out["memories"] = self.state["events"][-15:]
             self.first = False
         self.state["history"] += [e for e in found if e["type"] == "chat"]
-        self.owed = min(3, self.owed + sum(bool(e.get("to_you")) or e["type"] in ("recall", "danger") for e in found))
+        self.owed = min(3, self.owed + sum(bool(e.get("to_you")) or e["type"] in ("recall", "danger", "neglected", "quiet")
+                                              for e in found))
         self.save()
         return out
 
@@ -680,7 +767,7 @@ class Bot:
         return name
 
     def say(self, args):
-        text = clean(args.get("text", ""), 120)
+        text = clean(args.get("text", ""), 400)
         if not text:
             raise ValueError("Empty line.")
         mine = [h["text"] for h in self.state["history"] if h["player"] == self.a.name]
@@ -705,9 +792,10 @@ class Bot:
         else:
             self.spoke_at = now
         self.said.append(now)
+        self.last_said = now
         head = f"<{self.a.name}> " if to == "@a" else f"<{self.a.name} → {to}> "
         # people chat in short lines, not with semicolons: each part is its own message
-        parts = [p.strip() for p in re.split(r"[;；]", text) if p.strip()][:3] or [text]
+        parts = split_lines(text) or [text]
         for i, part in enumerate(parts):
             if i:
                 time.sleep(self.a.line_delay)
@@ -923,6 +1011,22 @@ class Bot:
             {"kind": str(e["type"]).split(":")[-1], **self.relative(player, e["x"], e["y"], e["z"], e["dimension"])}
             for e in saved[:3]]}
 
+    def xp_needed(self, args):
+        name = self.target(str(args.get("player", "")))
+        level, now = self.numbers(name, "XpLevel"), self.numbers(name, "XpP")
+        if not level or not now:
+            raise ValueError("Cannot read their experience.")
+        try:
+            goal, each = max(1, min(1000, int(args["level"]))), int(args.get("xp_per_mob") or 0)
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("Which level?")
+        have = int(level[0])
+        points = xp_total(have) + now[0] * (xp_total(have + 1) - xp_total(have))
+        out = {"level_now": have, "xp_needed": max(0, math.ceil(xp_total(goal) - points))}
+        if each > 0:
+            out["mobs_needed"] = math.ceil(out["xp_needed"] / each)
+        return out
+
     def next_steps(self, args):
         name = self.target(str(args.get("player", "")))
         world = os.path.join(self.a.server, self.properties().get("level-name", "world"))
@@ -1106,11 +1210,12 @@ def options(argv=None):
     p.add_argument("--jitter", type=float, default=60, help="random extra seconds on --idle and --neglect")
     p.add_argument("--line-delay", type=float, default=1.5, help="pause between the parts of one reply")
     p.add_argument("--inventory-every", type=float, default=20,
-                   help="seconds between inventory looks, 0 = never (each look is one long console line)")
+                   help="seconds between inventory looks, 0 = never")
     p.add_argument("--journal", default="", help="MC Host's journal.db, default: next to the server folder")
     p.add_argument("--vitals-every", type=float, default=3, help="seconds between reading health etc, 0 = never")
     p.add_argument("--activity-every", type=float, default=30, help="batch ordinary happenings this long")
     p.add_argument("--fire-every", type=float, default=8, help="seconds between fire checks, 0 = never")
+    p.add_argument("--give-up", type=int, default=900, help="after three ignored sulks, seconds before trying again")
     p.add_argument("--probe-every", type=int, default=90, help="seconds between looks at what a player does")
     p.add_argument("--probe-delay", type=float, default=1.0, help="seconds to wait for each answer")
     p.add_argument("--follow-up", type=int, default=90,
