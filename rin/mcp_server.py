@@ -248,6 +248,7 @@ class Bot:
         self.vitals_check = 0
         self.told_at = 0
         self.objectives = False
+        self.polled = set()     # players read at least once
         self.burnt = {}     # player -> last time she was told they were on fire
         self.offset = 0
         self.online = set()
@@ -459,6 +460,8 @@ class Bot:
         for player, obj, value in changed:
             last = self.scores.get((player, obj))
             self.scores[(player, obj)] = value
+            if last is None and player in self.polled and obj not in ("rin_hp", "rin_food", "rin_air", "rin_level"):
+                last = 0  # a counter that did not exist a moment ago
             if last is None or value == last:
                 continue
             seen = self.doings.setdefault(player, {})
@@ -485,6 +488,7 @@ class Bot:
                     seen["reached_level"] = value
             elif value > last:
                 seen["did_" + obj[4:]] = DID[obj].format(n=value - last)
+        self.polled |= self.online
         ready = [p for p, seen in self.doings.items() if seen]
         if not ready or not (urgent or now - self.told_at >= self.a.activity_every):
             return []
