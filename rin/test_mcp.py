@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import tempfile
@@ -14,7 +15,7 @@ class Tests(unittest.TestCase):
         self.log = os.path.join(d, "console.log")
         with open(self.log, "w") as f:
             f.write(P + "An joined the game\n" + P + "<An> rin old message\n")
-        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0"]))
+        self.bot = m.Bot(m.options(["--server", d, "--state", d, "--wait", "0", "--join-delay", "0", "--probe-delay", "0"]))
         self.sent = []
         self.bot.send = self.sent.append
         self.bot.state["announced_at"] = float("inf")
@@ -49,6 +50,46 @@ class Tests(unittest.TestCase):
         self.sent.clear()
         self.write("Bob left the game", "Bob joined the game")
         self.assertEqual(self.sent, [])
+
+    def test_recall_reads_old_logs_without_private_lines(self):
+        logs = os.path.join(self.bot.a.server, "logs")
+        os.mkdir(logs)
+        with gzip.open(os.path.join(logs, "2026-01-02-1.log.gz"), "wt") as f:
+            f.write(P + "<An> tìm được kim cương\n" + P + "An[/1.2.3.4:5] logged in\n"
+                    + P + "An issued server command: /msg Bob kim cương\n")
+        self.bot.note_event({"text": "An xây xong nhà"})
+        self.bot.recall({"player": "An", "question": "?", "keywords": "kim cuong"})
+        self.bot.job.join()
+        event = self.write()[0]
+        self.assertEqual(event["type"], "recall")
+        self.assertIn("2026-01-02 10:00 <An> tìm được kim cương", event["answer"])
+        self.assertNotIn("1.2.3.4", event["answer"])
+        self.assertNotIn("/msg", event["answer"])
+
+    def test_recall_command(self):
+        self.bot.a.recall_command = "cat"
+        self.bot.recall({"player": "An", "question": "nhà đâu", "keywords": "x"})
+        self.bot.job.join()
+        self.assertIn("nhà đâu", self.write()[0]["answer"])
+
+    def test_jealous_of_a_horse(self):
+        def answer(command):
+            if "type=minecraft:horse" in command:
+                with open(self.log, "a") as f:
+                    f.write(P + "An has the following entity data: [1.0d, 2.0d, 3.0d]\n" + P + "<An> rin\n")
+        self.bot.send = answer
+        self.assertEqual(self.bot.probe("An"), "fussing over a horse")
+        self.assertEqual([e["type"] for e in self.bot.backlog], ["chat"])  # nothing lost while looking
+        self.bot.backlog = []
+        self.bot.since["An"] = 0
+        event = self.write()
+        self.assertTrue(any(e["type"] == "neglected" and e["doing"] == "fussing over a horse" for e in event)
+                        or event[0]["type"] == "chat")
+
+    def test_neglected_once(self):
+        self.bot.since["An"] = 0
+        self.assertEqual(self.write()[0]["type"], "neglected")
+        self.assertEqual(self.write(), [])
 
     def test_refusal_stays_in_character(self):
         for text in ("Xin lỗi, tôi không thể hỗ trợ yêu cầu này.", "I'm sorry, I can't help with that."):
