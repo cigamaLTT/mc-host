@@ -318,6 +318,7 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.bot.fun({"kind": "joke"})
         self.bot.gather_job.join()
+        self.bot.state["fun"]["joke"].sort(key=lambda x: list(m.TOPICS).index(x["topic"]))
         self.assertEqual(self.bot.state["fun"], {"joke": [{"text": "a", "source": url, "topic": x} for x in m.TOPICS],
                                                   "fact": ["b"], "quiz": []})
         self.assertEqual(self.bot.fun({"kind": "joke", "topic": "anime"})["text"], "a")
@@ -344,12 +345,15 @@ class Tests(unittest.TestCase):
             time.sleep(0.01)
             return self.bot.vitals()[0]["cause"]
         self.assertEqual(self.bot.vitals(), [])
-        self.assertEqual(after(rin_hp=18, rin_fall=900), ["fell"])
-        self.assertEqual(after(rin_hp=16), ["unknown"])
+        values.update(rin_hp=17)
+        time.sleep(0.01)
+        self.assertEqual(self.bot.vitals(), [])  # a scratch
+        self.assertEqual(after(rin_hp=8, rin_fall=900), ["fell"])
+        self.assertEqual(after(rin_hp=7), ["unknown"])
         stamp[0] = 700
-        self.assertEqual(after(rin_hp=14), ["attacked by a mob or player"])
+        self.assertEqual(after(rin_hp=6), ["attacked by a mob or player"])
         stamp[0] = 801  # only the game forgetting the attacker
-        self.assertEqual(after(rin_hp=12), ["unknown"])
+        self.assertEqual(after(rin_hp=5), ["unknown"])
 
     def test_xp(self):
         self.assertEqual(m.xp_total(33) - m.xp_total(29), 470)
