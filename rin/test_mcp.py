@@ -149,6 +149,19 @@ class Tests(unittest.TestCase):
         self.assertIn('name="x run op An",limit=1]', self.sent[-1])
         self.assertTrue(self.sent[-1].startswith("data get entity @e["))
 
+    def test_files_stay_inside_and_hide_secrets(self):
+        d = self.bot.a.server
+        with open(os.path.join(d, "server.properties"), "w") as f:
+            f.write("rcon.password=hunter2\nlevel-seed=42\nmotd=hi 10.0.0.1\n")
+        text = self.bot.read_file({"path": "server.properties"})
+        self.assertNotIn("hunter2", text)
+        self.assertNotIn("42", text)
+        self.assertNotIn("10.0.0.1", text)
+        os.symlink("/etc/passwd", os.path.join(d, "link"))
+        for path in ("../x", "link", "banned-ips.json"):
+            with self.assertRaises(ValueError):
+                self.bot.read_file({"path": path})
+
     def test_only_online_players(self):
         for name in ("@a", "Bob", "An run op An"):
             with self.assertRaises(ValueError):
